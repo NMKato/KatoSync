@@ -27,13 +27,15 @@ Alle bisherigen Services für Stable, GitHub-QA und KATOOS-QA bleiben unverände
 
 ### Reproduzierbarer Abschluss auf dem autorisierten M2 (lokal, nur bei tatsächlicher Signaturfreigabe)
 
-In einem bereits vorbereiteten, vertrauenswürdigen macOS-Terminal:
+In einem bereits vorbereiteten, vertrauenswürdigen macOS-Terminal. `KATOSYNC_QA_ROOT` bezeichnet den vorhandenen isolierten Stage3Y-QA-Worktree; `KATOSYNC_BUILD_ROOT` den vorhandenen KatoSync-Build-Worktree mit dem geprüften Cargo-Cache. Beide Variablen zuvor auf die passenden absoluten lokalen Pfade setzen:
 
 ```bash
-cd /Users/4gi.tv/Projects/.katosync-mesh-stage3y-qa-isolation-20261102
+: "${KATOSYNC_QA_ROOT:?Absoluten Pfad zum bestehenden isolierten Stage3Y-QA-Worktree setzen}"
+: "${KATOSYNC_BUILD_ROOT:?Absoluten Pfad zum bestehenden KatoSync-Build-Worktree setzen}"
+cd "$KATOSYNC_QA_ROOT"
 npm ci --ignore-scripts --no-audit --no-fund
 mkdir -p src-tauri/resources/poppler src-tauri/resources/typst
-export CARGO_TARGET_DIR=/Users/4gi.tv/Projects/KatoSync/src-tauri/target
+export CARGO_TARGET_DIR="${KATOSYNC_BUILD_ROOT}/src-tauri/target"
 export KATOSYNC_QA_SIGNING_IDENTITY="Developer ID Application: MK Heartbeat UG (haftungsbeschraenkt) (T8SB89JPX7)"
 bash scripts/build-mesh-qa-stage3x-macos.sh
 codesign --verify --deep --strict "$HOME/Applications/KatoSync Mesh QA Stage3X.app"

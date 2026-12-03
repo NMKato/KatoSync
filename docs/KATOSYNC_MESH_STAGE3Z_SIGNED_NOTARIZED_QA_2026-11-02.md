@@ -4,7 +4,9 @@
 
 ## Festgestellter Sachstand
 
-- Auf dem M2 liegt ein neuer, erfolgreich mit **`stage3x-qa`** gebauter nativer `katosync`-Binärstand unter `/Users/4gi.tv/Projects/KatoSync/src-tauri/target/debug/katosync`; SHA-256 **`580d7b766a3d1280f3f7c23603fea247a595c5ee708602b58b8e20e8e965fdab`**. Der Web-Build mit `VITE_KATOOS_AUTH_QA=1` ist ebenfalls erfolgreich.
+`KATOSYNC_BUILD_ROOT` bezeichnet den damals verwendeten lokalen KatoSync-Build-Worktree; die portable Pfadnotation ändert weder den historischen Binärstand noch seinen Nachweis.
+
+- Auf dem M2 liegt ein neuer, erfolgreich mit **`stage3x-qa`** gebauter nativer `katosync`-Binärstand unter `${KATOSYNC_BUILD_ROOT}/src-tauri/target/debug/katosync`; SHA-256 **`580d7b766a3d1280f3f7c23603fea247a595c5ee708602b58b8e20e8e965fdab`**. Der Web-Build mit `VITE_KATOOS_AUTH_QA=1` ist ebenfalls erfolgreich.
 - Der native Binärstand enthält nach einer **nur lesenden** statischen Inhaltsprüfung die vier erwarteten Zeichenfolgen: `xbnnlyyxiilklsygxcof.supabase.co`, `com.nmkato.katosync.katoos.stage3x.qa`, `com.nmkato.katosync.meshqa.stage3x.sync` und `KatoSync Mesh QA Stage3X`. Dies ist **kein** Online-Login-Test.
 - Die bisherige Stage2I-QA-App auf dem M2 ist Developer-ID-signiert, Team `T8SB89JPX7`. Gatekeeper meldet jedoch **`rejected / Unnotarized Developer ID`**. Auch auf M3 ist Stage3X bislang nicht installiert.
 - Der bisherige Stage3X-Signer verwendete `--timestamp=none`. Laut Apple ist ein **sicherer Timestamp** für reguläre notarizierbare Developer-ID-Software erforderlich. Das Skript ist daher auf `codesign --timestamp --options runtime` korrigiert. Stage3X verwendet weiterhin eine eigene Bundle-ID, eigenen Keychain-Dienst und isolierte App-/Startagenten-Verzeichnisse.
