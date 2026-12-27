@@ -32,6 +32,7 @@ mod project_git;
 mod project_mask;
 mod project_session;
 mod project_tools;
+mod remembered;
 mod terminal_profile;
 
 const HOST: &str = "https://remote-mcp.katoos.de";
@@ -42,6 +43,12 @@ const PROJECT_SESSION_MS: u64 = 15 * 60_000;
 const TICKET_MS: u64 = 30_000;
 const MAX_READINGS: usize = 30;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(12);
+/// How often a remembered connection is looked after that does not run yet.
+const RESTORE_EVERY: Duration = Duration::from_secs(20);
+/// A refused one waits longer. The approval may be renewed on another device.
+const REFUSED_FOR: Duration = Duration::from_secs(10 * 60);
+/// Ends that wait early, once something on this device may have changed the answer.
+static ANSWER_MAY_DIFFER: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +65,10 @@ pub(crate) struct RelayStatus {
     terminal_profiles_enabled: bool,
     /// What chats have asked over this connection, latest first.
     readings: Vec<project_session::Reading>,
+    /// The projects of the last start, also after the connection ended.
+    selected_project_ids: Vec<String>,
+    /// Whether KatoSync connects again on its own.
+    remembered: bool,
 }
 impl RelayStatus {
     fn state(state: &str, error: Option<&str>) -> Self {
@@ -73,6 +84,8 @@ impl RelayStatus {
             approved_project_ids: Vec::new(),
             terminal_profiles_enabled: false,
             readings: Vec::new(),
+            selected_project_ids: Vec::new(),
+            remembered: false,
         }
     }
 }
@@ -83,6 +96,8 @@ struct Runtime {
     task: Option<JoinHandle<()>>,
     terminal_scopes: Vec<crate::remote_mcp_terminal::Scope>,
     readings: VecDeque<project_session::Reading>,
+    selected: Vec<String>,
+    refused_at: Option<Instant>,
 }
 impl Runtime {
     fn idle(generation: u64) -> Self {
@@ -93,11 +108,14 @@ impl Runtime {
             task: None,
             terminal_scopes: Vec::new(),
             readings: VecDeque::new(),
+            selected: Vec::new(),
+            refused_at: None,
         }
     }
     fn observed(&self) -> RelayStatus {
         RelayStatus {
             readings: self.readings.iter().cloned().collect(),
+            selected_project_ids: self.selected.clone(),
             ..self.proven()
         }
     }
@@ -137,6 +155,21 @@ fn relays() -> MutexGuard<'static, Relays> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
+/// Tests never touch what the installed app remembered.
+fn remembered_store() -> Result<remembered::Store, String> {
+    #[cfg(test)]
+    let folder = Ok::<_, ()>(
+        std::env::temp_dir().join(format!("katosync-remembered-{}", std::process::id())),
+    );
+    #[cfg(not(test))]
+    let folder = crate::app_support_dir().map(|folder| folder.join("remote-mcp"));
+    folder
+        .map(remembered::Store)
+        .map_err(|_| "REMOTE_MCP_RELAY_STORE_UNAVAILABLE".into())
+}
+fn ids(projects: &[git_status::ApprovedProject]) -> Vec<String> {
+    projects.iter().map(|project| project.id.clone()).collect()
+}
 /// Exactly one started connection of one client in one sign-in.
 #[derive(Clone, Copy)]
 struct Link {
@@ -146,7 +179,10 @@ struct Link {
 }
 impl Link {
     fn current(self) -> Result<(), String> {
-        if relays()
+        self.current_in(&relays())
+    }
+    fn current_in(self, relays: &Relays) -> Result<(), String> {
+        if relays
             .clients
             .get(&self.client)
             .is_none_or(|r| r.generation != self.generation)
@@ -202,6 +238,7 @@ fn publish(link: Link, state: &str, error: Option<&str>) {
         r.status = RelayStatus::state(state, error);
         r.deadline = None;
         r.terminal_scopes.clear();
+        r.refused_at = (state == "blocked").then(Instant::now);
     }
 }
 fn publish_ack(
@@ -252,17 +289,13 @@ fn publish_ack(
         Vec::new()
     };
     r.status = RelayStatus {
-        state: "connected".into(),
         last_heartbeat_at: Some(acknowledged_at),
         expires_at: Some(expires),
-        error_code: None,
-        device_access_enabled: false,
-        remote_jobs_enabled: false,
         read_only_git_status_enabled: !project_ids.is_empty(),
         project_tools_enabled: ticket.project_tools,
         approved_project_ids: project_ids.to_vec(),
         terminal_profiles_enabled: terminal,
-        readings: Vec::new(),
+        ..RelayStatus::state("connected", None)
     };
     r.deadline = Some(Instant::now() + Duration::from_millis(expires - now));
     Ok(())
@@ -271,13 +304,21 @@ fn publish_ack(
 /// stays visible, and can be ended, while the clients cannot be read.
 pub(crate) fn remote_mcp_relay_status(client: Option<Uuid>) -> RelayStatus {
     const ACTIVITY: [&str; 4] = ["blocked", "reconnecting", "connecting", "connected"];
-    relays()
+    let mut status = relays()
         .clients
         .iter()
         .filter(|(id, _)| client.is_none_or(|client| client == **id))
         .map(|(_, r)| r.observed())
         .max_by_key(|status| ACTIVITY.iter().position(|state| *state == status.state))
-        .unwrap_or_else(|| RelayStatus::state("idle", None))
+        .unwrap_or_else(|| RelayStatus::state("idle", None));
+    if let Ok(store) = remembered_store() {
+        let kept = client.and_then(|client| store.read(client));
+        status.remembered = kept.is_some() || client.is_none() && !store.clients().is_empty();
+        if let (Some(kept), true) = (kept, status.selected_project_ids.is_empty()) {
+            status.selected_project_ids = ids(kept.projects());
+        }
+    }
+    status
 }
 pub(crate) fn invalidate_owner_session() {
     let ended = std::mem::take(&mut relays().clients);
@@ -286,15 +327,37 @@ pub(crate) fn invalidate_owner_session() {
     }
     crate::remote_mcp_terminal::invalidate();
 }
-async fn reserve(client: Uuid) -> u64 {
+/// Nothing connects again on its own after the owner signed out.
+pub(crate) fn forget_remembered() {
+    let _relays = relays();
+    if let Ok(store) = remembered_store() {
+        store
+            .clients()
+            .into_iter()
+            .for_each(|client| store.forget(client));
+    }
+}
+/// Makes room for a new connection of this client, or for none. A decision of the owner
+/// also ends what was remembered. Only a restored connection goes on from there, and only
+/// if the owner has not decided otherwise in the meantime.
+async fn reserve(client: Uuid, restored: Option<&remembered::Remembered>) -> Option<u64> {
     let (generation, old) = {
         let mut relays = relays();
+        let store = remembered_store().ok();
+        if let Some(kept) = restored {
+            if !store.is_some_and(|store| store.still_holds(client, kept)) {
+                return None;
+            }
+        } else if let Some(store) = store {
+            store.forget(client);
+        }
         relays.generation = relays.generation.wrapping_add(1);
         let generation = relays.generation;
         let mut next = Runtime::idle(generation);
         let mut old = relays.clients.remove(&client);
         if let Some(old) = &mut old {
             next.readings = std::mem::take(&mut old.readings);
+            next.selected = std::mem::take(&mut old.selected);
         }
         relays.clients.insert(client, next);
         (generation, old)
@@ -306,16 +369,23 @@ async fn reserve(client: Uuid) -> u64 {
             let _ = task.await;
         }
     }
-    generation
+    Some(generation)
 }
 /// Without a client this ends every connection.
 pub(crate) async fn remote_mcp_relay_stop(client: Option<Uuid>) -> RelayStatus {
     let ending: Vec<Uuid> = match client {
         Some(client) => vec![client],
-        None => relays().clients.keys().copied().collect(),
+        None => {
+            let kept = remembered_store().map(|store| store.clients());
+            let running = relays().clients.keys().copied().collect::<Vec<_>>();
+            running
+                .into_iter()
+                .chain(kept.unwrap_or_default())
+                .collect()
+        }
     };
     for client in ending {
-        reserve(client).await;
+        reserve(client, None).await;
     }
     remote_mcp_relay_status(client)
 }
@@ -371,6 +441,7 @@ pub(crate) async fn remote_mcp_relay_start(
     client: Uuid,
     project_ids: Vec<String>,
     allow_terminal_profiles: bool,
+    remember: bool,
 ) -> Result<RelayStatus, String> {
     if allow_terminal_profiles && project_ids.is_empty() {
         return Err("REMOTE_MCP_TERMINAL_PROJECT_REQUIRED".into());
@@ -389,25 +460,126 @@ pub(crate) async fn remote_mcp_relay_start(
     };
     let link = Link {
         client,
-        generation: reserve(client).await,
+        generation: reserve(client, None)
+            .await
+            .ok_or("REMOTE_MCP_OWNER_CHANGED")?,
         owner_generation,
     };
+    connect(link, projects, allow_terminal_profiles, remember)
+}
+fn connect(
+    link: Link,
+    projects: Vec<git_status::ApprovedProject>,
+    allow_terminal_profiles: bool,
+    remember: bool,
+) -> Result<RelayStatus, String> {
+    let selected = ids(&projects);
+    let work = supervise(link, projects, allow_terminal_profiles, remember);
+    begin(link, selected, work)
+}
+fn begin(
+    link: Link,
+    selected: Vec<String>,
+    work: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<RelayStatus, String> {
     let mut relays = relays();
+    link.current_in(&relays)?;
     let r = relays
         .clients
-        .get_mut(&client)
-        .filter(|r| {
-            r.generation == link.generation
-                && owner_generation == crate::native_owner_session_generation()
-        })
+        .get_mut(&link.client)
         .ok_or("REMOTE_MCP_OWNER_CHANGED")?;
     r.status = RelayStatus::state("connecting", None);
-    r.task = Some(tokio::spawn(supervise(
-        link,
-        projects,
-        allow_terminal_profiles,
-    )));
+    r.selected = selected;
+    r.task = Some(tokio::spawn(work));
     Ok(r.status.clone())
+}
+
+/// Brings remembered connections back for as long as the app runs.
+pub(crate) async fn restore_connections() {
+    let start = |link, projects| drop(connect(link, projects, false, false));
+    loop {
+        let registry = crate::project_registry::project_registry_load();
+        let registry = registry.ok().flatten().unwrap_or_default();
+        let wait = match restore(&registry, owner_and_key, start).await {
+            Err(code) if !transient(&code) => REFUSED_FOR,
+            _ => RESTORE_EVERY,
+        };
+        let _ = tokio::time::timeout(wait, ANSWER_MAY_DIFFER.notified()).await;
+    }
+}
+/// After a sign-in or an approval on this device a refused connection may work again.
+pub(crate) fn try_refused_again() {
+    for r in relays().clients.values_mut() {
+        r.refused_at = None;
+    }
+    ANSWER_MAY_DIFFER.notify_one();
+}
+async fn restore(
+    registry: &serde_json::Value,
+    owner_and_key: impl AsyncFnOnce() -> Result<(Uuid, SigningKey), String>,
+    start: impl Fn(Link, Vec<git_status::ApprovedProject>),
+) -> Result<(), String> {
+    let owner_generation = crate::native_owner_session_generation();
+    let store = remembered_store()?;
+    let mut waiting = Vec::new();
+    for client in store.clients() {
+        if let Some(kept) = store.read(client) {
+            if let Some(projects) = due(registry, client, kept.projects()) {
+                waiting.push((client, kept, projects));
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let (owner, key) = owner_and_key().await?;
+    for (client, kept, projects) in waiting {
+        if !kept.proven(owner, client, &key.verifying_key()) {
+            store.forget(client);
+        } else if let Some(generation) = reserve(client, Some(&kept)).await {
+            let link = Link {
+                client,
+                generation,
+                owner_generation,
+            };
+            start(link, projects);
+        }
+    }
+    Ok(())
+}
+/// The remembered projects that are there now, if a connection should start with them.
+/// One on a drive that is not connected yet follows as soon as it is.
+fn due(
+    registry: &serde_json::Value,
+    client: Uuid,
+    kept: &[git_status::ApprovedProject],
+) -> Option<Vec<git_status::ApprovedProject>> {
+    let there: Vec<_> = kept
+        .iter()
+        .filter(|project| git_status::verify_registered_root(registry, project).is_ok())
+        .cloned()
+        .collect();
+    if there.is_empty() && !kept.is_empty() {
+        return None;
+    }
+    let relays = relays();
+    let due = relays.clients.get(&client).is_none_or(|r| {
+        if r.status.state == "blocked" {
+            r.refused_at
+                .is_none_or(|refused| refused.elapsed() >= REFUSED_FOR)
+        } else {
+            there.len() > r.selected.len()
+        }
+    });
+    due.then_some(there)
+}
+/// Only the connection the owner started last is remembered, never one they ended.
+fn remember(link: Link, owner: Uuid, key: &SigningKey, projects: &[git_status::ApprovedProject]) {
+    let relays = relays();
+    if let (Ok(()), Ok(store)) = (link.current_in(&relays), remembered_store()) {
+        // If this fails, the status says that nothing is remembered.
+        let _ = store.keep(owner, link.client, projects, key);
+    }
 }
 
 #[derive(Deserialize)]
@@ -446,6 +618,7 @@ async fn supervise(
     link: Link,
     projects: Vec<git_status::ApprovedProject>,
     allow_terminal_profiles: bool,
+    mut to_remember: bool,
 ) {
     let mut backoff = 1;
     loop {
@@ -453,7 +626,7 @@ async fn supervise(
             return;
         }
         publish(link, "connecting", None);
-        match session(link, &projects, allow_terminal_profiles).await {
+        match session(link, &projects, allow_terminal_profiles, &mut to_remember).await {
             Ok(()) => {
                 backoff = 1;
                 publish(link, "reconnecting", None);
@@ -878,12 +1051,8 @@ impl project_session::Host for Live<'_> {
     }
 }
 
-async fn session(
-    link: Link,
-    projects: &[git_status::ApprovedProject],
-    allow_terminal_profiles: bool,
-) -> Result<(), String> {
-    link.current()?;
+/// The owner as the sign-in service confirms them now, and the key of this device.
+async fn owner_and_key() -> Result<(Uuid, SigningKey), String> {
     let owner_string = tokio::time::timeout(
         AUTH_TIMEOUT,
         crate::github_app_auth::verified_katosync_user_classified(),
@@ -901,6 +1070,20 @@ async fn session(
         .map_err(|_| "REMOTE_MCP_RELAY_LOGIN_REQUIRED".to_string())?;
     let key = crate::mesh_identity::existing_identity(&owner_string)
         .map_err(|_| "REMOTE_MCP_RELAY_DEVICE_NOT_ENROLLED".to_string())?;
+    Ok((owner, key))
+}
+
+async fn session(
+    link: Link,
+    projects: &[git_status::ApprovedProject],
+    allow_terminal_profiles: bool,
+    to_remember: &mut bool,
+) -> Result<(), String> {
+    link.current()?;
+    let (owner, key) = owner_and_key().await?;
+    if std::mem::take(to_remember) {
+        remember(link, owner, &key, projects);
+    }
     let token = tokio::time::timeout(AUTH_TIMEOUT, session_token(link.owner_generation))
         .await
         .map_err(|_| "REMOTE_MCP_RELAY_TIMEOUT".to_string())??;
@@ -1763,8 +1946,127 @@ mod tests {
         assert!(check(&status, &[]).is_err());
     }
 
+    /// Tests about running connections would otherwise end each other's.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn a_remembered_connection_comes_back_until_the_owner_ends_it() {
+        let _alone = ONE_AT_A_TIME.lock().await;
+        let folder = std::env::temp_dir().join(format!("katosync-restore-{}", Uuid::new_v4()));
+        let drive = folder.join("zwei");
+        for name in ["eins", "zwei"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        let row = |id: &str| serde_json::json!({"id":id,"rootPath":folder.join(id),"focus":{"status":"active"}});
+        let registry = serde_json::json!({"schemaVersion":1,"projects":[row("eins"),row("zwei")]});
+        let both = ["eins".to_owned(), "zwei".to_owned()];
+        let projects = git_status::approve_projects(&registry, &both).unwrap();
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let (owner, client) = (Uuid::new_v4(), Uuid::new_v4());
+        let started = std::cell::RefCell::new(Vec::new());
+        let start = |link: Link, projects: Vec<git_status::ApprovedProject>| {
+            begin(link, ids(&projects), std::future::pending()).unwrap();
+            started.borrow_mut().push(ids(&projects));
+        };
+        // What was started, and whether the sign-in service had to be asked for it.
+        let restored = async |owner: Uuid| {
+            let asked = std::cell::Cell::new(false);
+            let who = async || {
+                asked.set(true);
+                Ok((owner, key.clone()))
+            };
+            restore(&registry, who, start).await.unwrap();
+            (started.take().concat(), asked.get())
+        };
+        let nothing = || (Vec::new(), false);
+        let shown = || {
+            let status = remote_mcp_relay_status(Some(client));
+            (status.remembered, status.selected_project_ids)
+        };
+        let by_hand = async || {
+            let link = Link {
+                client,
+                generation: reserve(client, None).await.unwrap(),
+                owner_generation: crate::native_owner_session_generation(),
+            };
+            begin(link, both.to_vec(), std::future::pending()).unwrap();
+            link
+        };
+        assert_eq!(restored(owner).await, nothing());
+        let link = by_hand().await;
+        assert_eq!(shown(), (false, both.to_vec()));
+        remember(link, owner, &key, &projects);
+        assert_eq!(shown(), (true, both.to_vec()));
+        assert_eq!(restored(owner).await, nothing());
+
+        // The app starts again while one project is on a drive that is not connected yet.
+        invalidate_owner_session();
+        std::fs::remove_dir(&drive).unwrap();
+        assert_eq!(remote_mcp_relay_status(Some(client)).state, "idle");
+        assert_eq!(shown(), (true, both.to_vec()));
+        assert!(remote_mcp_relay_status(None).remembered);
+        assert_eq!(restored(owner).await, (vec!["eins".to_owned()], true));
+        assert_eq!(remote_mcp_relay_status(Some(client)).state, "connecting");
+        assert_eq!(restored(owner).await, nothing());
+        std::fs::create_dir(&drive).unwrap();
+        assert_eq!(restored(owner).await, (both.to_vec(), true));
+
+        // A refusal is not tried again at once, unless something changed on this device.
+        let refuse = || {
+            let generation = relays().clients[&client].generation;
+            publish(Link { generation, ..link }, "blocked", Some("REFUSED"));
+        };
+        refuse();
+        assert_eq!(restored(owner).await, nothing());
+        try_refused_again();
+        assert_eq!(restored(owner).await, (both.to_vec(), true));
+        refuse();
+        relays().clients.get_mut(&client).unwrap().refused_at =
+            Instant::now().checked_sub(REFUSED_FOR);
+        assert_eq!(restored(owner).await, (both.to_vec(), true));
+
+        // None of the projects is there, so there is nothing to connect for.
+        invalidate_owner_session();
+        std::fs::rename(&folder, folder.with_extension("weg")).unwrap();
+        assert_eq!(restored(owner).await, nothing());
+        std::fs::rename(folder.with_extension("weg"), &folder).unwrap();
+
+        // It neither comes back for another owner nor after a decision of this one.
+        let store = remembered_store().unwrap();
+        assert_eq!(restored(Uuid::new_v4()).await, (Vec::new(), true));
+        assert_eq!(shown(), (false, Vec::new()));
+        let link = by_hand().await;
+        remember(link, owner, &key, &projects);
+        let kept = store.read(client).unwrap();
+        remote_mcp_relay_stop(Some(client)).await;
+        assert_eq!(shown(), (false, both.to_vec()));
+        assert!(reserve(client, Some(&kept)).await.is_none());
+        remember(link, owner, &key, &projects);
+        assert_eq!(shown(), (false, both.to_vec()));
+        for end in ["sign out", "end all"] {
+            remember(by_hand().await, owner, &key, &projects);
+            invalidate_owner_session();
+            assert!(shown().0);
+            match end {
+                "sign out" => forget_remembered(),
+                _ => drop(remote_mcp_relay_stop(None).await),
+            }
+            assert!(!shown().0, "{end}");
+        }
+        // A status without projects comes back as well.
+        remember(by_hand().await, owner, &key, &[]);
+        invalidate_owner_session();
+        assert_eq!(restored(owner).await, (Vec::new(), true));
+        assert_eq!(remote_mcp_relay_status(Some(client)).state, "connecting");
+        remote_mcp_relay_stop(None).await;
+        for folder in [folder, store.0] {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn each_client_keeps_its_own_connection_until_sign_out() {
+        let _alone = ONE_AT_A_TIME.lock().await;
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/beta4_terminal_profile_wire.json"
         ))
@@ -1776,7 +2078,7 @@ mod tests {
         let connect = async |client: Uuid| {
             let link = Link {
                 client,
-                generation: reserve(client).await,
+                generation: reserve(client, None).await.unwrap(),
                 owner_generation: crate::native_owner_session_generation(),
             };
             assert_eq!(state(Some(client)), "idle");

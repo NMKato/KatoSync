@@ -614,6 +614,7 @@ pub async fn remote_mcp_owner_confirm_device_decision(
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
     }
     owner::check_generation(&pending.context)?;
+    crate::remote_mcp_relay::try_refused_again();
     Ok(snapshot)
 }
 

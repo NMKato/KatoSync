@@ -101,14 +101,14 @@ function formatTime(value: string | null | undefined, withDate = true): string {
   return withDate ? date.toLocaleString() : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function ProviderManager({ vm,onChatHandoff,onNavigate,openDevicesRequested = false }: { vm: ViewModel;onNavigate?: (step: StepId) => void;onChatHandoff?:(handoff:Omit<GithubIssueHandoff,"revision">)=>void;openDevicesRequested?:boolean }) {
+export function ProviderManager({ vm,onChatHandoff,onNavigate,openRequested = null }: { vm: ViewModel;onNavigate?: (step: StepId) => void;onChatHandoff?:(handoff:Omit<GithubIssueHandoff,"revision">)=>void;openRequested?:"devices" | "mcp" | null }) {
   const { t, lang } = useT();
   const copy = uxCopy(lang);
-  const [activeDetail, setActiveDetail] = useState<ConnectionTile | null>(openDevicesRequested ? "devices" : null);
+  const [activeDetail, setActiveDetail] = useState<ConnectionTile | null>(openRequested);
   useEffect(() => {
-    if (openDevicesRequested) setActiveDetail("devices");
-  }, [openDevicesRequested]);
-  const visibleDetail = openDevicesRequested ? "devices" : activeDetail;
+    if (openRequested) setActiveDetail(openRequested);
+  }, [openRequested]);
+  const visibleDetail = openRequested ?? activeDetail;
   const accountMesh = useAccountMesh();
   const connectedDevices = accountMesh.network
     ? accountMesh.network.devices.filter((device) =>

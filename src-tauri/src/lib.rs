@@ -582,6 +582,7 @@ async fn remote_mcp_relay_start(
     client_id: uuid::Uuid,
     project_ids: Option<Vec<String>>,
     allow_terminal_profiles: Option<bool>,
+    remember: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
@@ -590,6 +591,7 @@ async fn remote_mcp_relay_start(
                 client_id,
                 project_ids.unwrap_or_default(),
                 allow_terminal_profiles.unwrap_or(false),
+                remember.unwrap_or(false),
             )
             .await?,
         )
@@ -597,7 +599,7 @@ async fn remote_mcp_relay_start(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (client_id, project_ids, allow_terminal_profiles);
+        let _ = (client_id, project_ids, allow_terminal_profiles, remember);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -858,6 +860,8 @@ fn begin_native_owner_logout(expected_generation: u64) -> Result<(), String> {
         SUPABASE_SESSION_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
     invalidate_native_owner_channels();
+    #[cfg(feature = "stage4j-qa")]
+    remote_mcp_relay::forget_remembered();
     Ok(())
 }
 fn invalidate_native_owner_channels() {
@@ -1423,6 +1427,8 @@ pub fn run() {
         ]))
         .setup(|app| {
             let _ = app.path().app_data_dir().map(fs::create_dir_all);
+            #[cfg(feature = "stage4j-qa")]
+            tauri::async_runtime::spawn(remote_mcp_relay::restore_connections());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1835,6 +1841,8 @@ async fn login_supabase(email: String, password: String) -> Result<SupabaseSessi
         .and_then(|user| user.email)
         .unwrap_or_else(|| email_trim.to_string());
     write_supabase_session_email(&user_email).map_err(error_to_string)?;
+    #[cfg(feature = "stage4j-qa")]
+    remote_mcp_relay::try_refused_again();
     Ok(SupabaseSessionStatus {
         logged_in: true,
         email: Some(user_email),
@@ -1952,6 +1960,8 @@ async fn renew_katoos_qa_session(
     save_supabase_refresh_token(&new_refresh)
         .map_err(|_| "KATOOS_QA_REAUTH_KEYCHAIN_FAILED".to_string())?;
     cache_supabase_access_token(Some(new_access.to_string()));
+    #[cfg(feature = "stage4j-qa")]
+    remote_mcp_relay::try_refused_again();
     Ok(SupabaseSessionStatus {
         logged_in: true,
         email: Some(remembered),

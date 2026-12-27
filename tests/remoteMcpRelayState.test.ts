@@ -59,6 +59,20 @@ test("project tools need approved projects, and a lost connection claims neither
   assert.deepEqual([stale.state, stale.projectToolsEnabled, stale.readOnlyGitStatusEnabled, stale.approvedProjectIds, stale.expiresAt], ["reconnecting", false, false, [], null]);
   assert.deepEqual(stale.readings, [reading]);
 });
+test("the last selection, and whether it comes back on its own, is known in every state", () => {
+  const read = (changed: object) => parseRemoteMcpRelaySnapshot({ ...receipt, ...changed });
+  const kept = { selectedProjectIds: ["katosync", "zweites"], remembered: true };
+  for (const state of ["idle", "blocked", "connected"]) {
+    const { selectedProjectIds, remembered } = read({ state, ...kept })!;
+    assert.deepEqual({ selectedProjectIds, remembered }, kept, state);
+  }
+  const { selectedProjectIds, remembered } = remoteMcpRelayStale(read(kept)!);
+  assert.deepEqual({ selectedProjectIds, remembered }, kept);
+  assert.deepEqual([read({})!.selectedProjectIds, read({})!.remembered], [[], false]);
+  for (const bad of [{ remembered: "yes" }, { selectedProjectIds: "katosync" }, { selectedProjectIds: ["../foreign"] },
+    { selectedProjectIds: ["katosync", "katosync"] }, { selectedProjectIds: Array.from({ length: 21 }, (_, i) => `repo-${i}`) }])
+    assert.equal(read(bad), null, JSON.stringify(bad));
+});
 test("the list of requests shows what was asked and never an answer or a private diagnostic", () => {
   const reading = { at: now - 500, tool: "katosync_search", projectId: "katosync", subject: "sessionMs", errorCode: null };
   const read = (...readings: unknown[]) => parseRemoteMcpRelaySnapshot({ ...receipt, state: "idle", readings })?.readings ?? null;

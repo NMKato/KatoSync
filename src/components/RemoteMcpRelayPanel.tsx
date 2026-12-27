@@ -43,7 +43,8 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
   const [stopping, setStopping] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [projects, setProjects] = useState<RemoteMcpProjectOption[]>([]);
-  const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
+  const [changedSelection, setChangedSelection] = useState<string[] | null>(null);
+  const [remember, setRemember] = useState(true);
   const [enableTerminalProfiles, setEnableTerminalProfiles] = useState(false);
   const [projectsUnavailable, setProjectsUnavailable] = useState(false);
   const generation = useRef(0);
@@ -87,7 +88,7 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
   }, [clientId, refreshEpoch]);
   useEffect(() => {
     let active = true;
-    setProjects([]); setSelectedProjects([]); setProjectsUnavailable(false);
+    setProjects([]); setChangedSelection(null); setProjectsUnavailable(false);
     if (allowGitStatus && window.__TAURI_INTERNALS__) {
       void bounded(invoke("remote_mcp_relay_projects")).then(raw => {
         if (!active) return;
@@ -103,6 +104,8 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
       setSnapshot(remoteMcpRelayStale(snapshot));
     }
   }, [snapshot, now]);
+  // Until it is changed, the form offers what was selected last.
+  const selectedProjects = (changedSelection ?? snapshot?.selectedProjectIds ?? []).filter(id => projects.some(project => project.id === id));
   const command = async (stop: boolean) => {
     if (!window.__TAURI_INTERNALS__ || (stop ? stopping : pending.current || !canStart || remoteMcpRelayActive(snapshot))) return;
     const operation = ++generation.current;
@@ -110,7 +113,7 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
     if (stop) setSnapshot(null);
     try {
       await bounded(stop ? invoke("remote_mcp_relay_stop", { clientId }) : invoke("remote_mcp_relay_start", { clientId,
-        projectIds: allowGitStatus ? selectedProjects : [], allowTerminalProfiles: allowTerminalProfiles && enableTerminalProfiles }));
+        projectIds: selectedProjects, allowTerminalProfiles: allowTerminalProfiles && enableTerminalProfiles, remember }));
       accept(await bounded(invoke("remote_mcp_relay_status", { clientId })), operation);
     } catch { fail(operation); }
     finally {
@@ -121,31 +124,34 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
   };
   const live = isRemoteMcpRelayLive(snapshot, now);
   const active = remoteMcpRelayActive(snapshot);
+  const waiting = !!snapshot?.remembered && !active;
   return <section className="remote-mcp-relay" aria-label={t("remoteMcp.relay.title")}>
     <strong>{t("remoteMcp.relay.title")}</strong>
     <p role="status" aria-live="polite" data-live={live ? "yes" : "no"}>
       {t(("remoteMcp.relay.state." + (unavailable ? "unavailable" : snapshot?.state ?? "idle")) as TKey)}
     </p>
-    <p>{t("remoteMcp.relay.scope")}</p>
+    <p>{t(waiting ? "remoteMcp.relay.waiting" : snapshot?.remembered ? "remoteMcp.relay.scopeRemembered" : "remoteMcp.relay.scope")}</p>
     {approved && !allowGitStatus ? <small>{t("remoteMcp.relay.gitNeedsScope")}</small> : null}
     {allowGitStatus && !active ? <fieldset className="remote-mcp-git-projects" disabled={busy || !canStart}>
       <legend>{t("remoteMcp.relay.gitProjects", { count: REMOTE_MCP_MAX_PROJECTS })}</legend>
       <small>{t(allowProjectRead ? "remoteMcp.relay.readScope" : "remoteMcp.relay.gitScope")}</small>
       {projects.length ? <div>{projects.map(project => <label key={project.id}><input type="checkbox"
         checked={selectedProjects.includes(project.id)} disabled={!selectedProjects.includes(project.id) && selectedProjects.length >= REMOTE_MCP_MAX_PROJECTS}
-        onChange={event => setSelectedProjects(current => event.target.checked ? [...current, project.id] : current.filter(id => id !== project.id))} />
+        onChange={event => setChangedSelection(event.target.checked ? [...selectedProjects, project.id] : selectedProjects.filter(id => id !== project.id))} />
         <span>{project.name}{project.id !== project.name ? <small>{project.id}</small> : null}</span></label>)}</div> : null}
       {!projects.length ? <p>{t(projectsUnavailable ? "remoteMcp.relay.projectsUnavailable" : "remoteMcp.relay.noProjects")}</p> : null}
     </fieldset> : null}
     {allowTerminalProfiles ? <label className="remote-mcp-git-opt-in"><input type="checkbox"
       checked={enableTerminalProfiles} disabled={busy || active || !canStart}
       onChange={event => setEnableTerminalProfiles(event.target.checked)} />{t("remoteMcp.terminal.connectOptIn")}</label> : null}
+    {approved && !active ? <label className="remote-mcp-git-opt-in"><input type="checkbox" checked={remember} disabled={busy || !canStart}
+      onChange={event => setRemember(event.target.checked)} />{t("remoteMcp.relay.remember")}</label> : null}
     {live && snapshot?.readOnlyGitStatusEnabled ? <p role="status">{t(snapshot.projectToolsEnabled ? "remoteMcp.relay.readActive" : "remoteMcp.relay.gitActive", { projects: snapshot.approvedProjectIds.join(", ") })}</p> : null}
     <div className="remote-mcp-owner-actions">
       {active ? null : <button type="button" className="secondary compact-button" disabled={busy || !canStart || (enableTerminalProfiles && !selectedProjects.length)}
         onClick={() => void command(false)}>{t(allowTerminalProfiles && enableTerminalProfiles ? "remoteMcp.terminal.start" : !allowGitStatus || !selectedProjects.length ? "remoteMcp.relay.start" : allowProjectRead ? "remoteMcp.relay.startRead" : "remoteMcp.relay.startGit")}</button>}
-      {active || busy || unavailable ? <button type="button" className="ghost compact-button" disabled={stopping}
-        onClick={() => void command(true)}>{t("remoteMcp.relay.stop")}</button> : null}
+      {active || busy || unavailable || waiting ? <button type="button" className="ghost compact-button" disabled={stopping}
+        onClick={() => void command(true)}>{t(waiting && !busy ? "remoteMcp.relay.forget" : "remoteMcp.relay.stop")}</button> : null}
     </div>
     {allowTerminalProfiles ? <RemoteMcpTerminalPanel clientId={clientId} clientName={clientName} active={live && !!snapshot?.terminalProfilesEnabled} connectionActive={active}
       projects={projects.filter(project => snapshot?.approvedProjectIds.includes(project.id))}
