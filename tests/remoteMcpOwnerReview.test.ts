@@ -1,7 +1,8 @@
 // Created by NMKato Solutions
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpOwnerRecovery } from "../src/lib/remoteMcpOwnerReview.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpOwnerRecovery } from "../src/lib/remoteMcpOwnerReview.ts";
 const client = { id: "11111111-1111-4111-8111-111111111111", name: "ChatGPT KatoSync" };
 const grant = { id: "22222222-2222-4222-8222-222222222222", status: "pending", expiresAt: "2026-12-01T00:00:00Z" };
 const snapshot = { protocol: "katosync-remote-mcp-owner-v1", targetClient: client, clientGrant: grant,
@@ -66,4 +67,38 @@ test("Git status is an explicit reviewed scope and cannot appear during a two-sc
   assert.equal(parseRemoteMcpPreparedReview(receipt, expected), null);
   assert.deepEqual(parseRemoteMcpPreparedReview(receipt, { ...expected, allowedTools })?.allowedTools, allowedTools);
   assert.equal(parseRemoteMcpPreparedReview({ ...receipt, allowedTools: ["devices.list", "device.status"] }, { ...expected, allowedTools }), null);
+});
+test("the client list keeps the service order and shows no detail of an unavailable client", () => {
+  const listed = { ...client, available: true, grant: { status: "approved", expiresAt: "2026-12-01T00:00:00Z", id: grant.id } };
+  const second = { id: grant.id, name: "KatoSync Claude", available: true, grant: null };
+  const missing = { id: "44444444-4444-4444-8444-444444444444", name: null, available: false, grant: null };
+  const list = (...clients: unknown[]) => parseRemoteMcpClients({ protocol: "katosync-remote-mcp-clients-v1", clients });
+  assert.deepEqual(list({ ...listed, token: "private" }, second, missing), [
+    { ...client, available: true, grant: { status: "approved", expiresAt: "2026-12-01T00:00:00Z" } }, second, missing]);
+  assert.equal(list(), null);
+  assert.equal(parseRemoteMcpClients({ protocol: "katosync-remote-mcp-owner-v1", clients: [listed] }), null);
+  for (const bad of [{ id: "not-a-client" }, { name: null }, { name: " " }, { available: "yes" }, { available: false },
+    { grant: { status: "revoked", expiresAt: "2026-12-01T00:00:00Z" } }, { grant: { status: "approved", expiresAt: "soon" } }])
+    assert.equal(list({ ...listed, ...bad }), null, JSON.stringify(bad));
+  assert.equal(list(listed, { ...second, id: client.id }), null);
+  assert.equal(list({ ...missing, name: "Client" }), null);
+});
+test("a short client name is used only while it is unambiguous", () => {
+  assert.equal(remoteMcpClientLabel("KatoSync ChatGPT Beta"), "ChatGPT");
+  assert.equal(remoteMcpClientLabel("KatoSync Claude", ["KatoSync ChatGPT Beta", "KatoSync Claude", null]), "Claude");
+  assert.equal(remoteMcpClientLabel("Claude A", ["Claude A", "Claude B"]), "Claude A");
+  assert.equal(remoteMcpClientLabel("Werkstatt"), "Werkstatt");
+});
+test("every native call for one client names that client on both sides", () => {
+  const components = new URL("../src/components/", import.meta.url);
+  const panels = readdirSync(components).filter(name => name.startsWith("RemoteMcp"))
+    .map(name => readFileSync(new URL(name, components), "utf8")).join("\n");
+  const native = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  for (const command of ["owner_snapshot", "owner_request_client", "owner_prepare_decision", "owner_device_snapshot",
+    "owner_prepare_device_decision", "relay_status", "relay_start", "relay_stop", "terminal_prepare"]) {
+    const calls = panels.split(`"remote_mcp_${command}"`).slice(1);
+    assert.ok(calls.length > 0, command);
+    for (const call of calls) assert.match(call, /^,\s*\{\s*clientId\b/, command);
+    assert.match(native, new RegExp(`fn remote_mcp_${command}\\(\\s*client_id: `), command);
+  }
 });

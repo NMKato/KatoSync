@@ -77,7 +77,9 @@ fn now() -> Result<u64, String> {
     owner::now_ms().try_into().map_err(|_| invalid())
 }
 fn same_live_scope(scope: &Scope) -> Result<(), String> {
-    if crate::remote_mcp_relay::terminal_review_scope(&scope.project_id)? != *scope {
+    if crate::remote_mcp_relay::terminal_review_scope(scope.oauth_client_id, &scope.project_id)?
+        != *scope
+    {
         return Err(invalid());
     }
     Ok(())
@@ -194,11 +196,24 @@ struct LocalApproval {
 #[derive(Default)]
 struct State {
     generation: u64,
+    /// Connection of the review in progress, from its preparation to its confirmation.
+    reviewed_relay: Option<u64>,
     pending: Option<Pending>,
     confirming: Option<Uuid>,
     approvals: HashMap<Uuid, LocalApproval>,
 }
 impl State {
+    /// Ends the review and approvals of one connection. Those of other clients stay.
+    fn end_relay(&mut self, relay_generation: u64) {
+        if self.reviewed_relay == Some(relay_generation) {
+            self.generation = self.generation.wrapping_add(1);
+            self.reviewed_relay = None;
+            self.pending = None;
+            self.confirming = None;
+        }
+        self.approvals
+            .retain(|_, approval| approval.scope.relay_generation != relay_generation);
+    }
     fn cancel(&mut self, id: Uuid) {
         let pending_matches = self.pending.as_ref().is_some_and(|p| p.id == id);
         let confirming_matches = self.confirming == Some(id);
@@ -256,9 +271,16 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::default()))
 }
 
+pub(crate) fn end_relay(relay_generation: u64) {
+    state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .end_relay(relay_generation);
+}
 pub(crate) fn invalidate() {
     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
     s.generation = s.generation.wrapping_add(1);
+    s.reviewed_relay = None;
     s.pending = None;
     s.confirming = None;
     s.approvals.clear();
@@ -310,11 +332,12 @@ fn validate_intent(
 
 /// Erstellt eine einmalige, exakt an das aktuelle Gerät und Projekt gebundene Prüfung.
 pub(crate) async fn prepare(
+    client: Uuid,
     project_id: String,
     factor_id: String,
 ) -> Result<PreparedReview, String> {
-    let context = owner::context().await?;
-    let scope = crate::remote_mcp_relay::terminal_review_scope(&project_id)?;
+    let context = owner::context(Some(client)).await?;
+    let scope = crate::remote_mcp_relay::terminal_review_scope(client, &project_id)?;
     if scope.owner_generation != context.generation || scope.owner_id.to_string() != context.uid {
         return Err(invalid());
     }
@@ -322,6 +345,7 @@ pub(crate) async fn prepare(
     let generation = {
         let mut s = state().lock().map_err(|_| invalid())?;
         s.generation = s.generation.wrapping_add(1);
+        s.reviewed_relay = Some(scope.relay_generation);
         s.pending = None;
         s.confirming = None;
         s.approvals
@@ -331,19 +355,19 @@ pub(crate) async fn prepare(
         }
         s.generation
     };
-    let client = owner::snapshot_for(&context).await?;
-    if client.allowed_tools.len() != 4
-        || !client
+    let snapshot = owner::snapshot_for(&context).await?;
+    if snapshot.allowed_tools.len() != 4
+        || !snapshot
             .allowed_tools
             .iter()
             .any(|t| t == "terminal.run_profile")
-        || !client.allowed_tools.iter().any(|t| t == "git.status")
-        || client
+        || !snapshot.allowed_tools.iter().any(|t| t == "git.status")
+        || snapshot
             .client_grant
             .as_ref()
             .is_none_or(|g| g.id != scope.grant_id || g.status != "approved")
-        || client.target_client.id != scope.oauth_client_id
-        || !client.factors.iter().any(|f| f.id == factor_id)
+        || snapshot.target_client.id != scope.oauth_client_id
+        || !snapshot.factors.iter().any(|f| f.id == factor_id)
     {
         return Err(invalid());
     }
@@ -735,6 +759,34 @@ mod tests {
             expires_at: now().unwrap() + 60_000,
             deadline: Instant::now() + Duration::from_secs(60),
         }
+    }
+    #[test]
+    fn ending_one_connection_keeps_the_review_and_approvals_of_the_other_client() {
+        let approval = |relay_generation: u64| {
+            let mut approval = approval_for_test(Uuid::new_v4(), Uuid::new_v4());
+            approval.scope.relay_generation = relay_generation;
+            approval
+        };
+        let (first, second, review) = (approval(1), approval(2), Uuid::new_v4());
+        let (ended, kept) = (first.operation_id, second.operation_id);
+        let mut s = State {
+            generation: 7,
+            reviewed_relay: Some(2),
+            confirming: Some(review),
+            approvals: HashMap::from([(ended, first), (kept, second)]),
+            ..State::default()
+        };
+        s.end_relay(1);
+        assert!(!s.approvals.contains_key(&ended));
+        assert!(s.approvals.contains_key(&kept));
+        assert_eq!((s.generation, s.confirming), (7, Some(review)));
+        s.end_relay(2);
+        assert!(s.approvals.is_empty());
+        assert_eq!((s.generation, s.confirming), (8, None));
+        // The late success of the ended connection is fenced as well.
+        assert!(s
+            .commit(review, 7, approval_for_test(review, Uuid::new_v4()))
+            .is_err());
     }
     #[test]
     fn cancel_in_flight_confirmation_fences_late_success_without_canceling_a_new_review() {

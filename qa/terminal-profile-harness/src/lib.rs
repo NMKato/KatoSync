@@ -61,7 +61,7 @@ mod remote_mcp_owner_review {
             .try_into()
             .expect("safe clock")
     }
-    pub(crate) async fn context() -> Result<OwnerContext, String> {
+    pub(crate) async fn context(_: Option<Uuid>) -> Result<OwnerContext, String> {
         Err("OFFLINE_HARNESS_AUTH_UNAVAILABLE".into())
     }
     pub(crate) async fn recheck(_: &OwnerContext) -> Result<(), String> {

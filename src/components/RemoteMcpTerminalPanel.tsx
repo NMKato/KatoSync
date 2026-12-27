@@ -7,8 +7,8 @@ import { parseRemoteMcpTerminalApproval, parseRemoteMcpTerminalReview,
 import type { RemoteMcpProjectOption } from "../lib/remoteMcpRelayState";
 import type { RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
 
-export function RemoteMcpTerminalPanel({ active, connectionActive, projects, factors, canInteract, onBusy }: {
-  active: boolean; connectionActive: boolean; projects: RemoteMcpProjectOption[]; factors: RemoteMcpOwnerSnapshot["factors"];
+export function RemoteMcpTerminalPanel({ clientId, clientName, active, connectionActive, projects, factors, canInteract, onBusy }: {
+  clientId: string | null; clientName: string; active: boolean; connectionActive: boolean; projects: RemoteMcpProjectOption[]; factors: RemoteMcpOwnerSnapshot["factors"];
   canInteract: boolean; onBusy: (busy: boolean) => void;
 }) {
   const { t } = useT();
@@ -53,10 +53,10 @@ export function RemoteMcpTerminalPanel({ active, connectionActive, projects, fac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now, review, approval]);
   const prepare = async () => {
-    if (!active || !canInteract || pending.current || review || !projects.some(p => p.id === projectId) || !factors.some(f => f.id === factorId)) return;
+    if (!active || !clientId || !canInteract || pending.current || review || !projects.some(p => p.id === projectId) || !factors.some(f => f.id === factorId)) return;
     const operation = ++generation.current; pending.current = true; setBusy(true); setFailed(false); setApproval(null); setCode("");
     try {
-      const raw = await invoke("remote_mcp_terminal_prepare", { projectId, factorId });
+      const raw = await invoke("remote_mcp_terminal_prepare", { clientId, projectId, factorId });
       if (!alive.current || generation.current !== operation) return;
       const checked = parseRemoteMcpTerminalReview(raw, projectId, Date.now());
       if (!checked) throw new Error("invalid_terminal_review");
@@ -98,7 +98,7 @@ export function RemoteMcpTerminalPanel({ active, connectionActive, projects, fac
         onClick={() => void prepare()}>{t("remoteMcp.terminal.prepare")}</button>
     </div> : <form className="remote-mcp-owner-review" onSubmit={event => { event.preventDefault(); void confirm(); }}>
       <strong>{t("remoteMcp.terminal.reviewTitle")}</strong>
-      <p><code>{review.command}</code> · {review.projectId}</p>
+      <p><code>{review.command}</code> · {review.projectId} · {clientName}</p>
       <p>{t("remoteMcp.terminal.once")}</p>
       <p>{t("remoteMcp.owner.reviewExpires", { seconds: Math.max(0, Math.ceil((review.expiresAt - now) / 1000)) })}</p>
       <label htmlFor="remote-mcp-terminal-code">{t("remoteMcp.owner.code")}</label>
@@ -113,7 +113,7 @@ export function RemoteMcpTerminalPanel({ active, connectionActive, projects, fac
     </form>}
     {approval ? <div role="status">
       <p>{t("remoteMcp.terminal.approved", { seconds: Math.max(0, Math.ceil((approval.expiresAt - now) / 1000)) })}</p>
-      <p>{t("remoteMcp.terminal.shareOperation")}</p>
+      <p>{t("remoteMcp.terminal.shareOperation", { client: clientName })}</p>
       <code style={{ userSelect: "all", overflowWrap: "anywhere" }}>{approval.operationId}</code>
       <p>{t("remoteMcp.terminal.project")}: {approval.projectId} · git --version</p>
     </div> : null}

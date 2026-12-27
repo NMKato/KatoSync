@@ -25,11 +25,21 @@ export interface RemoteMcpPreparedReview {
   allowedTools: string[];
   expiresAt: number;
 }
+type GrantState = { status: "pending" | "approved"; expiresAt: string };
+export interface RemoteMcpListedClient {
+  id: string;
+  name: string | null;
+  available: boolean;
+  grant: GrantState | null;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const target = (value: unknown): value is { id: string; name: string } => object(value) &&
   typeof value.id === "string" && UUID.test(value.id) && typeof value.name === "string" &&
   value.name.trim().length > 0 && value.name.length <= 80;
+const grantState = (value: unknown): value is Record<string, unknown> & GrantState => object(value) &&
+  (value.status === "pending" || value.status === "approved") &&
+  typeof value.expiresAt === "string" && Number.isFinite(Date.parse(value.expiresAt));
 export const isRemoteMcpReadOnlyScope = (value: unknown): value is string[] => Array.isArray(value) &&
   value.length >= 2 && value.length <= 4 && new Set(value).size === value.length &&
   REMOTE_MCP_READ_TOOLS.every(tool => value.includes(tool)) &&
@@ -54,10 +64,8 @@ export function parseRemoteMcpOwnerSnapshot(value: unknown): RemoteMcpOwnerSnaps
   let clientGrant: RemoteMcpOwnerSnapshot["clientGrant"] = null;
   if (value.clientGrant !== null) {
     const grant = value.clientGrant;
-    if (!object(grant) || typeof grant.id !== "string" || !UUID.test(grant.id) ||
-        (grant.status !== "pending" && grant.status !== "approved") ||
-        typeof grant.expiresAt !== "string" || !Number.isFinite(Date.parse(grant.expiresAt))) return null;
-    clientGrant = { id: grant.id, status: grant.status, expiresAt: grant.expiresAt };
+    if (!object(grant) || typeof grant.id !== "string" || !UUID.test(grant.id) || !grantState(grant)) return null;
+    clientGrant = { id: grant.id as string, status: grant.status, expiresAt: grant.expiresAt };
   }
   if ((value.canRequestClient && clientGrant !== null) ||
       (value.canApprove && (clientGrant?.status !== "pending" || !value.revision || !factors.length)) ||
@@ -69,6 +77,30 @@ export function parseRemoteMcpOwnerSnapshot(value: unknown): RemoteMcpOwnerSnaps
     requiresMfa: true, approvalState: value.approvalState, revision: value.revision as string | null,
     factors, deviceAccessEnabled: false, remoteExecutionAllowed: false,
   };
+}
+
+/** Every client this service can serve, the one used without a choice first. */
+export function parseRemoteMcpClients(value: unknown): RemoteMcpListedClient[] | null {
+  if (!object(value) || value.protocol !== "katosync-remote-mcp-clients-v1" ||
+      !Array.isArray(value.clients) || value.clients.length < 1 || value.clients.length > 10) return null;
+  const clients: RemoteMcpListedClient[] = [];
+  for (const client of value.clients) {
+    if (!object(client) || typeof client.id !== "string" || !UUID.test(client.id) ||
+        clients.some(item => item.id === client.id)) return null;
+    const { id, name, available, grant } = client;
+    if (available === true && target({ id, name }) && (grant === null || grantState(grant))) {
+      clients.push({ id, name: name as string, available, grant: grant && { status: grant.status, expiresAt: grant.expiresAt } });
+    } else if (available === false && name === null && grant === null) {
+      clients.push({ id, name, available, grant });
+    } else return null;
+  }
+  return clients;
+}
+
+/** Short name for switch and heading. Every review shows the full registered name. */
+export function remoteMcpClientLabel(name: string, all: readonly (string | null)[] = [name]): string {
+  const short = ["ChatGPT", "Claude"].find(known => name.includes(known));
+  return short && all.filter(other => other?.includes(short)).length <= 1 ? short : name;
 }
 
 export function parseRemoteMcpPreparedReview(value: unknown, expected: {

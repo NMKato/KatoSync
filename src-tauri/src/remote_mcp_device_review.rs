@@ -204,8 +204,8 @@ async fn read_device(
     Ok((snapshot, wire, client))
 }
 
-pub async fn remote_mcp_owner_device_snapshot() -> Result<DeviceSnapshot, String> {
-    let context = owner::context().await?;
+pub async fn remote_mcp_owner_device_snapshot(client: Uuid) -> Result<DeviceSnapshot, String> {
+    let context = owner::context(Some(client)).await?;
     let local = local_device(&context).await?;
     Ok(read_device(&context, &local).await?.0)
 }
@@ -407,10 +407,11 @@ pub(crate) fn cancel_review(id: Uuid) -> Result<(), String> {
 }
 
 pub async fn remote_mcp_owner_prepare_device_decision(
+    client: Uuid,
     expected_revision: String,
     factor_id: String,
 ) -> Result<PreparedDeviceReview, String> {
-    let context = owner::context().await?;
+    let context = owner::context(Some(client)).await?;
     let factor_id = Uuid::parse_str(&factor_id).map_err(|_| invalid())?;
     if !owner::valid_revision(&expected_revision) {
         return Err(invalid());
@@ -631,12 +632,13 @@ mod tests {
             hash: hash.clone(),
             signer,
         };
+        let client = Uuid::from_u128(4);
         let context = owner::OwnerContext {
             generation: 0,
             uid: Uuid::from_u128(1).to_string(),
+            target_client: Some(client),
         };
         let session = Uuid::from_u128(3);
-        let client = Uuid::from_u128(4);
         let grant = Uuid::from_u128(5);
         let intent_id = Uuid::from_u128(6);
         let now = owner::now_ms();

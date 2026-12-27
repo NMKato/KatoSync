@@ -1,5 +1,5 @@
 // Created by NMKato Solutions
-//! Native-only KatoOS actor -> separately reviewed ChatGPT client consent.
+//! Native-only KatoOS actor -> separately reviewed MCP client consent.
 //! Tokens, intent nonces and GoTrue challenges never cross the IPC boundary.
 //! This bridge cannot approve device access or execute a remote job.
 
@@ -12,6 +12,9 @@ use zeroize::Zeroizing;
 
 const ORIGIN: &str = "https://remote-mcp.katoos.de";
 const OWNER_PATH: &str = "/api/owner/remote-mcp";
+/// Names the client this app manages. Without it the service answers for its first one.
+pub(crate) const TARGET_CLIENT_HEADER: &str = "X-KatoSync-Target-Client";
+const CLIENTS_PATH: &str = "/api/owner/remote-mcp/clients";
 const MAX_RESPONSE: usize = 65_536;
 const READ_TOOLS: [&str; 2] = ["devices.list", "device.status"];
 
@@ -53,6 +56,28 @@ pub struct OwnerSnapshot {
     pub(crate) factors: Vec<TotpFactor>,
     device_access_enabled: bool,
     remote_execution_allowed: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedGrant {
+    status: String,
+    expires_at: String,
+}
+
+/// A client the service knows for this owner. Being listed is not a permission.
+#[derive(Deserialize, Serialize)]
+struct ListedClient {
+    id: Uuid,
+    name: Option<String>,
+    available: bool,
+    grant: Option<ListedGrant>,
+}
+
+#[derive(Serialize)]
+pub struct ClientList {
+    protocol: &'static str,
+    clients: Vec<ListedClient>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -114,9 +139,21 @@ struct WireSnapshot {
     remote_execution_allowed: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireClients {
+    version: u8,
+    source: String,
+    clients: Vec<ListedClient>,
+    device_access_enabled: bool,
+    remote_execution_allowed: bool,
+}
+
 pub(crate) struct OwnerContext {
     pub(crate) generation: u64,
     pub(crate) uid: String,
+    /// Every request of this review is about this client. None is the service's first one.
+    pub(crate) target_client: Option<Uuid>,
 }
 
 struct PendingReview {
@@ -174,8 +211,12 @@ pub(crate) fn same_tools(left: &[String], right: &[String]) -> bool {
         && left.iter().all(|tool| right.contains(tool))
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 80
+}
+
 pub(crate) fn valid_target(target: &TargetClient) -> bool {
-    !target.id.is_nil() && !target.name.trim().is_empty() && target.name.chars().count() <= 80
+    !target.id.is_nil() && valid_name(&target.name)
 }
 
 pub(crate) fn valid_revision(revision: &str) -> bool {
@@ -281,6 +322,37 @@ fn sanitize_snapshot(value: Value) -> Result<OwnerSnapshot, String> {
     })
 }
 
+fn sanitize_clients(value: Value) -> Result<ClientList, String> {
+    let wire: WireClients = serde_json::from_value(value).map_err(|_| invalid())?;
+    let ids: std::collections::HashSet<_> = wire.clients.iter().map(|client| client.id).collect();
+    if wire.version != 1
+        || wire.source != "katosync-owner-clients"
+        || wire.device_access_enabled
+        || wire.remote_execution_allowed
+        || !(1..=10).contains(&wire.clients.len())
+        || ids.len() != wire.clients.len()
+        || ids.contains(&Uuid::nil())
+        || wire.clients.iter().any(|client| match &client.name {
+            Some(name) => !client.available || !valid_name(name),
+            None => client.available || client.grant.is_some(),
+        })
+        || wire
+            .clients
+            .iter()
+            .filter_map(|client| client.grant.as_ref())
+            .any(|grant| {
+                !matches!(grant.status.as_str(), "pending" | "approved")
+                    || parse_time(&grant.expires_at).is_err()
+            })
+    {
+        return Err(invalid());
+    }
+    Ok(ClientList {
+        protocol: "katosync-remote-mcp-clients-v1",
+        clients: wire.clients,
+    })
+}
+
 pub(crate) fn check_generation(context: &OwnerContext) -> Result<(), String> {
     if context.generation != crate::native_owner_session_generation() {
         return Err("REMOTE_MCP_OWNER_SESSION_CHANGED".into());
@@ -288,7 +360,7 @@ pub(crate) fn check_generation(context: &OwnerContext) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn context() -> Result<OwnerContext, String> {
+pub(crate) async fn context(target_client: Option<Uuid>) -> Result<OwnerContext, String> {
     if !cfg!(feature = "katoos-auth-qa") {
         return Err("REMOTE_MCP_OWNER_NOT_CONFIGURED".into());
     }
@@ -296,7 +368,11 @@ pub(crate) async fn context() -> Result<OwnerContext, String> {
     let uid = crate::github_app_auth::verified_katosync_user()
         .await
         .map_err(|_| "REMOTE_MCP_OWNER_LOGIN_REQUIRED".to_string())?;
-    let context = OwnerContext { generation, uid };
+    let context = OwnerContext {
+        generation,
+        uid,
+        target_client,
+    };
     check_generation(&context)?;
     Ok(context)
 }
@@ -309,6 +385,16 @@ pub(crate) async fn recheck(context: &OwnerContext) -> Result<(), String> {
     check_generation(context)
 }
 
+/// Names the client a request is about. Without one the service means its first client.
+pub(crate) fn for_client(
+    request: reqwest::RequestBuilder,
+    client: Option<Uuid>,
+) -> reqwest::RequestBuilder {
+    match client {
+        Some(client) => request.header(TARGET_CLIENT_HEADER, client.to_string()),
+        None => request,
+    }
+}
 pub(crate) async fn request(
     context: &OwnerContext,
     path: &'static str,
@@ -334,7 +420,7 @@ pub(crate) async fn request(
     };
     // A final auth-generation check is adjacent to the outbound operation.
     check_generation(context)?;
-    let mut response = builder
+    let mut response = for_client(builder, context.target_client)
         .bearer_auth(token.as_str())
         .header("Accept", "application/json")
         .send()
@@ -372,23 +458,43 @@ pub(crate) async fn request(
 
 pub(crate) async fn snapshot_for(context: &OwnerContext) -> Result<OwnerSnapshot, String> {
     let snapshot = sanitize_snapshot(request(context, OWNER_PATH, None).await?)?;
+    check_target(context, &snapshot)?;
     check_generation(context)?;
     Ok(snapshot)
 }
 
-pub async fn remote_mcp_owner_snapshot() -> Result<OwnerSnapshot, String> {
-    let context = context().await?;
+/// A service without client selection ignores the header and answers for its first client.
+fn check_target(context: &OwnerContext, snapshot: &OwnerSnapshot) -> Result<(), String> {
+    if context
+        .target_client
+        .is_some_and(|id| id != snapshot.target_client.id)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub async fn remote_mcp_owner_clients() -> Result<ClientList, String> {
+    let context = context(None).await?;
+    let clients = sanitize_clients(request(&context, CLIENTS_PATH, None).await?)?;
+    check_generation(&context)?;
+    Ok(clients)
+}
+
+pub async fn remote_mcp_owner_snapshot(client: Option<Uuid>) -> Result<OwnerSnapshot, String> {
+    let context = context(client).await?;
     snapshot_for(&context).await
 }
 
 pub async fn remote_mcp_owner_request_client(
+    client: Uuid,
     include_git_status: bool,
     include_terminal_profiles: bool,
 ) -> Result<OwnerSnapshot, String> {
     if include_terminal_profiles && !include_git_status {
         return Err("REMOTE_MCP_TERMINAL_GIT_SCOPE_REQUIRED".into());
     }
-    let context = context().await?;
+    let context = context(Some(client)).await?;
     let before = snapshot_for(&context).await?;
     if !before.can_request_client || before.client_grant.is_some() {
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
@@ -473,12 +579,13 @@ fn validate_intent(
 }
 
 pub async fn remote_mcp_owner_prepare_decision(
+    client: Uuid,
     action: DecisionAction,
     grant_id: String,
     expected_revision: String,
     factor_id: String,
 ) -> Result<PreparedReview, String> {
-    let context = context().await?;
+    let context = context(Some(client)).await?;
     let grant_id = Uuid::parse_str(&grant_id).map_err(|_| invalid())?;
     let factor_id = Uuid::parse_str(&factor_id).map_err(|_| invalid())?;
     if !valid_revision(&expected_revision) {
@@ -729,6 +836,69 @@ mod tests {
             "git.status".into(),
             "git.status".into()
         ]));
+    }
+
+    #[test]
+    fn a_request_names_its_client_and_without_one_means_the_first() {
+        let named = |client| {
+            let request = for_client(reqwest::Client::new().get(ORIGIN), client)
+                .build()
+                .unwrap();
+            let header = request.headers().get(TARGET_CLIENT_HEADER);
+            header.map(|value| value.to_str().unwrap().to_owned())
+        };
+        let client = Uuid::from_u128(4);
+        assert_eq!(named(Some(client)), Some(client.to_string()));
+        assert_eq!(named(None), None);
+    }
+
+    #[test]
+    fn a_snapshot_must_be_about_the_client_the_app_asked_for() {
+        let snapshot = sanitize_snapshot(wire()).unwrap();
+        let mut context = OwnerContext {
+            generation: 0,
+            uid: String::new(),
+            target_client: None,
+        };
+        assert!(check_target(&context, &snapshot).is_ok());
+        context.target_client = Some(snapshot.target_client.id);
+        assert!(check_target(&context, &snapshot).is_ok());
+        context.target_client = Some(Uuid::from_u128(9));
+        assert!(check_target(&context, &snapshot).is_err());
+    }
+
+    #[test]
+    fn listed_clients_are_unique_named_only_when_available_and_never_a_permission() {
+        let list = json!({"version":1,"source":"katosync-owner-clients","clients":[
+            {"id":Uuid::from_u128(1),"name":"KatoSync ChatGPT","available":true,
+             "grant":{"status":"approved","expiresAt":"2027-01-01T00:00:00Z","grantId":"private"}},
+            {"id":Uuid::from_u128(2),"name":"KatoSync Claude","available":true,"grant":null},
+            {"id":Uuid::from_u128(3),"name":null,"available":false,"grant":null}],
+            "deviceAccessEnabled":false,"remoteExecutionAllowed":false});
+        let public = serde_json::to_value(sanitize_clients(list.clone()).unwrap()).unwrap();
+        assert_eq!(public["protocol"], "katosync-remote-mcp-clients-v1");
+        assert_eq!(public["clients"][1]["name"], "KatoSync Claude");
+        assert_eq!(public["clients"][0]["grant"]["status"], "approved");
+        assert!(public["clients"][0]["grant"].get("grantId").is_none());
+        for (pointer, value) in [
+            ("/version", json!(2)),
+            ("/source", json!("katosync-owner-review")),
+            ("/clients", json!([])),
+            ("/clients/1/id", json!(Uuid::from_u128(1))),
+            ("/clients/1/id", json!(Uuid::nil())),
+            ("/clients/1/name", json!(" ")),
+            ("/clients/1/name", json!(null)),
+            ("/clients/2/available", json!(true)),
+            ("/clients/2/name", json!("KatoSync Test")),
+            ("/clients/0/grant/status", json!("revoked")),
+            ("/clients/0/grant/expiresAt", json!("soon")),
+            ("/deviceAccessEnabled", json!(true)),
+            ("/remoteExecutionAllowed", json!(true)),
+        ] {
+            let mut changed = list.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(sanitize_clients(changed).is_err(), "{pointer}");
+        }
     }
 
     #[test]

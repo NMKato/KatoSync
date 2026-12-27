@@ -1,7 +1,7 @@
 // Created by NMKato Solutions
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isRemoteMcpCurrentDeviceApproved, parseRemoteMcpDeviceSnapshot, parseRemoteMcpPreparedDeviceReview } from "../src/lib/remoteMcpDeviceReview.ts";
+import { isRemoteMcpCurrentDeviceApproved, isRemoteMcpCurrentDeviceExpired, parseRemoteMcpDeviceSnapshot, parseRemoteMcpPreparedDeviceReview } from "../src/lib/remoteMcpDeviceReview.ts";
 const now = 1_800_000_000_000;
 const client = { id: "11111111-1111-4111-8111-111111111111", name: "ChatGPT KatoSync" };
 const device = { deviceId: "22222222-2222-4222-8222-222222222222", name: "Current Mac",
@@ -24,6 +24,15 @@ test("client approval and an existing registration do not imply individual devic
     const pending = parseRemoteMcpDeviceSnapshot({ ...raw, currentDevice: { ...approved, ...changed } });
     assert.equal(isRemoteMcpCurrentDeviceApproved(pending, now), false);
   }
+});
+test("an expired device approval is named as such only while it cannot be approved again", () => {
+  const expired = (changed: object, canApproveDevice = false) => isRemoteMcpCurrentDeviceExpired(parseRemoteMcpDeviceSnapshot({ ...raw,
+    canApproveDevice, currentDevice: { ...device, membershipState: "trusted", consentStatus: "approved", revokeEpoch: 0,
+      consentExpiresAt: new Date(now).toISOString(), ...changed } }), now);
+  assert.equal(expired({}), true); assert.equal(expired({ consentStatus: "pending" }), true);
+  assert.equal(expired({ consentExpiresAt: new Date(now + 1).toISOString() }), false); assert.equal(expired({}, true), false);
+  assert.equal(isRemoteMcpCurrentDeviceExpired(parseRemoteMcpDeviceSnapshot({ ...raw, canApproveDevice: false }), now), false);
+  assert.equal(isRemoteMcpCurrentDeviceExpired(null, now), false);
 });
 test("current-device snapshots preserve native boundaries and discard private fields", () => {
   for (const changed of [{ remoteJobsEnabled: true }, { deviceAccessEnabled: true }, { requiresMfa: false },

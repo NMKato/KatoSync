@@ -14,8 +14,9 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   })]); } finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
-  canStart: boolean; refreshEpoch: number; allowGitStatus: boolean; allowTerminalProfiles: boolean;
+export function RemoteMcpRelayPanel({ clientId, clientName, canStart, refreshEpoch, allowGitStatus, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
+  /** Without a client the panel shows whether any connection is running and can end all of them. */
+  clientId: string | null; clientName: string; canStart: boolean; refreshEpoch: number; allowGitStatus: boolean; allowTerminalProfiles: boolean;
   factors: RemoteMcpOwnerSnapshot["factors"]; onTerminalBusy: (busy: boolean) => void; canReviewTerminal: boolean;
 }) {
   const { t } = useT();
@@ -35,7 +36,9 @@ export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, al
     if (!mounted.current || operation !== generation.current) return;
     const observed = parseRemoteMcpRelaySnapshot(raw);
     if (!observed) throw new Error("invalid_presence_receipt");
-    setSnapshot(observed.state === "connected" && !isRemoteMcpRelayLive(observed, Date.now())
+    // The display clock must not lag behind the receipt, or a fresh connection looks lost.
+    const readAt = Date.now(); setNow(readAt);
+    setSnapshot(observed.state === "connected" && !isRemoteMcpRelayLive(observed, readAt)
       ? { ...observed, state: "reconnecting", lastHeartbeatAt: null, expiresAt: null, readOnlyGitStatusEnabled: false, terminalProfilesEnabled: false, approvedProjectIds: [] } : observed);
     setUnavailable(false);
   };
@@ -51,7 +54,7 @@ export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, al
       if (!active || !window.__TAURI_INTERNALS__) return;
       const operation = generation.current;
       if (!pending.current) {
-        try { accept(await bounded(invoke("remote_mcp_relay_status")), operation); }
+        try { accept(await bounded(invoke("remote_mcp_relay_status", { clientId })), operation); }
         catch { fail(operation); }
       }
       if (active) timer = setTimeout(() => void poll(), 2_000);
@@ -64,7 +67,7 @@ export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, al
     };
     // Reopening the page only observes a native user-started connection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshEpoch]);
+  }, [clientId, refreshEpoch]);
   useEffect(() => {
     let active = true;
     setProjects([]); setSelectedProjects([]); setProjectsUnavailable(false);
@@ -89,9 +92,9 @@ export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, al
     pending.current = true; setBusy(true); setStopping(stop);
     if (stop) setSnapshot(null);
     try {
-      await bounded(invoke(stop ? "remote_mcp_relay_stop" : "remote_mcp_relay_start",
-        stop ? undefined : { projectIds: allowGitStatus ? selectedProjects : [], allowTerminalProfiles: allowTerminalProfiles && enableTerminalProfiles }));
-      accept(await bounded(invoke("remote_mcp_relay_status")), operation);
+      await bounded(stop ? invoke("remote_mcp_relay_stop", { clientId }) : invoke("remote_mcp_relay_start", { clientId,
+        projectIds: allowGitStatus ? selectedProjects : [], allowTerminalProfiles: allowTerminalProfiles && enableTerminalProfiles }));
+      accept(await bounded(invoke("remote_mcp_relay_status", { clientId })), operation);
     } catch { fail(operation); }
     finally {
       if (mounted.current && operation === generation.current) {
@@ -126,7 +129,7 @@ export function RemoteMcpRelayPanel({ canStart, refreshEpoch, allowGitStatus, al
       {active || busy || unavailable ? <button type="button" className="ghost compact-button" disabled={stopping}
         onClick={() => void command(true)}>{t("remoteMcp.relay.stop")}</button> : null}
     </div>
-    {allowTerminalProfiles ? <RemoteMcpTerminalPanel active={live && !!snapshot?.terminalProfilesEnabled} connectionActive={active}
+    {allowTerminalProfiles ? <RemoteMcpTerminalPanel clientId={clientId} clientName={clientName} active={live && !!snapshot?.terminalProfilesEnabled} connectionActive={active}
       projects={projects.filter(project => snapshot?.approvedProjectIds.includes(project.id))}
       factors={factors} canInteract={!busy && canReviewTerminal} onBusy={onTerminalBusy} /> : null}
     {!canStart && !active ? <small>{t("remoteMcp.relay.needsClient")}</small> : null}

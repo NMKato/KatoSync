@@ -169,6 +169,13 @@
 
 /* Freigaben behalten Zielgerät, Umfang, Hinweise und Sicherheitszustände. */
 .remote-mcp-owner-card.glass { padding: 24px; gap: 16px; border: 1px solid var(--experience-line); border-radius: 18px; background: var(--experience-panel); box-shadow: var(--experience-shadow); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.remote-mcp-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.remote-mcp-clients button { display: grid; gap: 4px; min-height: 44px; padding: 12px 16px; border: 1px solid var(--experience-line); border-radius: 12px; color: var(--text-label); background: var(--experience-muted); font: inherit; text-align: left; cursor: pointer; }
+.remote-mcp-clients button:hover:not(:disabled) { border-color: var(--experience-line-strong); background: var(--experience-hover); }
+.remote-mcp-clients button[aria-pressed="true"] { border-color: var(--experience-accent); box-shadow: inset 0 0 0 1px var(--experience-accent); background: var(--experience-raised); }
+.remote-mcp-clients button:disabled { cursor: not-allowed; }
+.remote-mcp-clients strong { font-size: 14px; line-height: 1.5; }
+.remote-mcp-clients small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .remote-mcp-owner-heading { align-items: flex-start; gap: 12px 24px; }
 .remote-mcp-owner-heading > div { min-width: 0; gap: 8px; }
 .remote-mcp-owner-heading strong { font-size: 16px; line-height: 1.5; }
@@ -190,7 +197,8 @@
 .remote-mcp-owner-card .remote-mcp-relay > strong { font-size: 14px; line-height: 1.5; }
 .remote-mcp-owner-card .remote-mcp-relay p[data-live="yes"],
 .remote-mcp-owner-card .remote-mcp-device[data-approved="yes"] { color: var(--experience-success); }
-.remote-mcp-owner-card :is(.remote-mcp-device, .remote-mcp-enrollment) { margin-top: 16px; padding-top: 16px; }
+.remote-mcp-owner-card :is(.remote-mcp-device, .remote-mcp-enrollment) { display: grid; gap: 12px; margin-top: 16px; padding-top: 16px; }
+.remote-mcp-owner-card .remote-mcp-enrollment > button { justify-self: start; }
 .remote-mcp-owner-card :is(.remote-mcp-device, .remote-mcp-enrollment) p { font-size: 13px; line-height: 1.6; }
 .remote-mcp-owner-card .remote-mcp-device code { font-size: 12px; line-height: 1.6; }
 .remote-mcp-owner-card .remote-mcp-git-projects { gap: 12px; padding: 16px; margin: 16px 0; border-color: var(--experience-line); border-radius: 12px; background: var(--experience-muted); }

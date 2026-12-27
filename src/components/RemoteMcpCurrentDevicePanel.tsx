@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useT, type TKey } from "../i18n";
 import { remoteMcpOwnerRecovery, type RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
-import { isRemoteMcpCurrentDeviceApproved, parseRemoteMcpDeviceSnapshot, parseRemoteMcpPreparedDeviceReview,
+import { isRemoteMcpCurrentDeviceApproved, isRemoteMcpCurrentDeviceExpired, parseRemoteMcpDeviceSnapshot, parseRemoteMcpPreparedDeviceReview,
   type RemoteMcpDeviceSnapshot, type RemoteMcpPreparedDeviceReview } from "../lib/remoteMcpDeviceReview";
 
 export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, targetClientId, factors, allowedTools, canInteract,
@@ -42,9 +42,9 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
     alive.current = true; const epoch = ++operation.current; pending.current = false;
     clearReview(); setSnapshot(null); setFailure(null); setLoading(false); setWorking(false);
     onReady(false); onReviewBusy(false);
-    if (clientReady && window.__TAURI_INTERNALS__) {
+    if (clientReady && targetClientId && window.__TAURI_INTERNALS__) {
       pending.current = true; setLoading(true);
-      void invoke("remote_mcp_owner_device_snapshot").then(raw => accept(raw, epoch)).catch(cause => fail(cause, epoch)).finally(() => {
+      void invoke("remote_mcp_owner_device_snapshot", { clientId: targetClientId }).then(raw => accept(raw, epoch)).catch(cause => fail(cause, epoch)).finally(() => {
         if (alive.current && operation.current === epoch) { pending.current = false; setLoading(false); }
       });
     }
@@ -69,7 +69,7 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
     if (!canInteract || pending.current || !snapshot?.canApproveDevice || review || !factors.some(factor => factor.id === factorId)) return;
     const epoch = ++operation.current; pending.current = true; setWorking(true); setCode(""); setFailure(null);
     try {
-      const raw = await invoke("remote_mcp_owner_prepare_device_decision", { expectedRevision: snapshot.revision, factorId });
+      const raw = await invoke("remote_mcp_owner_prepare_device_decision", { clientId: snapshot.targetClient.id, expectedRevision: snapshot.revision, factorId });
       if (!alive.current || operation.current !== epoch) return;
       const checked = parseRemoteMcpPreparedDeviceReview(raw, { targetClientId: snapshot.targetClient.id,
         deviceId: snapshot.currentDevice.deviceId, fingerprint: snapshot.currentDevice.fingerprint, nowMs: Date.now(), allowedTools });
@@ -92,7 +92,8 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
   return <section className="remote-mcp-device" aria-label={t("remoteMcp.device.title")}>
     <strong>{t("remoteMcp.device.title")}</strong>
     <p role="status" data-approved={ready ? "yes" : "no"}>
-      {t(!clientReady ? "remoteMcp.device.needsClient" : loading ? "remoteMcp.device.loading" : ready ? "remoteMcp.device.approved" : "remoteMcp.device.notApproved")}
+      {t(!clientReady ? "remoteMcp.device.needsClient" : loading ? "remoteMcp.device.loading" : ready ? "remoteMcp.device.approved" :
+        isRemoteMcpCurrentDeviceExpired(snapshot, now) ? "remoteMcp.device.expired" : "remoteMcp.device.notApproved")}
     </p>
     {snapshot ? <>
       <dl className="remote-mcp-owner-target">

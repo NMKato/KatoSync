@@ -24,7 +24,8 @@
     "expiresAtMs": 1795003245000,
     "readmitAtMs": 1795003240000,
     "route": "/api/device-relay/socket",
-    "remoteExecutionAllowed": false
+    "remoteExecutionAllowed": false,
+    "oauthClientId": "77777777-7777-4777-8777-777777777777"
   },
   "challenge": {
     "type": "rc69.challenge",

@@ -408,10 +408,10 @@ mod remote_mcp_relay;
 mod remote_mcp_terminal;
 
 #[tauri::command]
-async fn remote_mcp_owner_snapshot() -> Result<serde_json::Value, String> {
+async fn remote_mcp_owner_clients() -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
-        serde_json::to_value(remote_mcp_owner_review::remote_mcp_owner_snapshot().await?)
+        serde_json::to_value(remote_mcp_owner_review::remote_mcp_owner_clients().await?)
             .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
@@ -420,7 +420,23 @@ async fn remote_mcp_owner_snapshot() -> Result<serde_json::Value, String> {
     }
 }
 #[tauri::command]
+async fn remote_mcp_owner_snapshot(
+    client_id: Option<uuid::Uuid>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        serde_json::to_value(remote_mcp_owner_review::remote_mcp_owner_snapshot(client_id).await?)
+            .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = client_id;
+        Err("REMOTE_MCP_NOT_CONFIGURED".into())
+    }
+}
+#[tauri::command]
 async fn remote_mcp_owner_request_client(
+    client_id: uuid::Uuid,
     include_git_status: Option<bool>,
     include_terminal_profiles: Option<bool>,
 ) -> Result<serde_json::Value, String> {
@@ -428,6 +444,7 @@ async fn remote_mcp_owner_request_client(
     {
         serde_json::to_value(
             remote_mcp_owner_review::remote_mcp_owner_request_client(
+                client_id,
                 include_git_status.unwrap_or(false),
                 include_terminal_profiles.unwrap_or(false),
             )
@@ -437,12 +454,13 @@ async fn remote_mcp_owner_request_client(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (include_git_status, include_terminal_profiles);
+        let _ = (client_id, include_git_status, include_terminal_profiles);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
 #[tauri::command]
 async fn remote_mcp_owner_prepare_decision(
+    client_id: uuid::Uuid,
     action: String,
     grant_id: String,
     expected_revision: String,
@@ -454,6 +472,7 @@ async fn remote_mcp_owner_prepare_decision(
             .map_err(|_| "REMOTE_MCP_ACTION_INVALID".to_string())?;
         serde_json::to_value(
             remote_mcp_owner_review::remote_mcp_owner_prepare_decision(
+                client_id,
                 action,
                 grant_id,
                 expected_revision,
@@ -465,7 +484,7 @@ async fn remote_mcp_owner_prepare_decision(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (action, grant_id, expected_revision, factor_id);
+        let _ = (client_id, action, grant_id, expected_revision, factor_id);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -501,17 +520,18 @@ fn remote_mcp_owner_cancel_review(review_id: String) -> Result<(), String> {
 }
 #[tauri::command]
 async fn remote_mcp_terminal_prepare(
+    client_id: uuid::Uuid,
     project_id: String,
     factor_id: String,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
-        serde_json::to_value(remote_mcp_terminal::prepare(project_id, factor_id).await?)
+        serde_json::to_value(remote_mcp_terminal::prepare(client_id, project_id, factor_id).await?)
             .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (project_id, factor_id);
+        let _ = (client_id, project_id, factor_id);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -544,6 +564,7 @@ async fn remote_mcp_relay_projects() -> Result<serde_json::Value, String> {
 }
 #[tauri::command]
 async fn remote_mcp_relay_start(
+    client_id: uuid::Uuid,
     project_ids: Option<Vec<String>>,
     allow_terminal_profiles: Option<bool>,
 ) -> Result<serde_json::Value, String> {
@@ -551,6 +572,7 @@ async fn remote_mcp_relay_start(
     {
         serde_json::to_value(
             remote_mcp_relay::remote_mcp_relay_start(
+                client_id,
                 project_ids.unwrap_or_default(),
                 allow_terminal_profiles.unwrap_or(false),
             )
@@ -560,31 +582,33 @@ async fn remote_mcp_relay_start(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (project_ids, allow_terminal_profiles);
+        let _ = (client_id, project_ids, allow_terminal_profiles);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
 #[tauri::command]
-async fn remote_mcp_relay_stop() -> Result<serde_json::Value, String> {
+async fn remote_mcp_relay_stop(client_id: Option<uuid::Uuid>) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
-        serde_json::to_value(remote_mcp_relay::remote_mcp_relay_stop().await)
+        serde_json::to_value(remote_mcp_relay::remote_mcp_relay_stop(client_id).await)
             .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
+        let _ = client_id;
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
 #[tauri::command]
-fn remote_mcp_relay_status() -> Result<serde_json::Value, String> {
+fn remote_mcp_relay_status(client_id: Option<uuid::Uuid>) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
-        serde_json::to_value(remote_mcp_relay::remote_mcp_relay_status())
+        serde_json::to_value(remote_mcp_relay::remote_mcp_relay_status(client_id))
             .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
+        let _ = client_id;
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -592,19 +616,25 @@ fn remote_mcp_relay_status() -> Result<serde_json::Value, String> {
 #[cfg(feature = "stage4j-qa")]
 mod remote_mcp_device_review;
 #[tauri::command]
-async fn remote_mcp_owner_device_snapshot() -> Result<serde_json::Value, String> {
+async fn remote_mcp_owner_device_snapshot(
+    client_id: uuid::Uuid,
+) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
-        serde_json::to_value(remote_mcp_device_review::remote_mcp_owner_device_snapshot().await?)
-            .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
+        serde_json::to_value(
+            remote_mcp_device_review::remote_mcp_owner_device_snapshot(client_id).await?,
+        )
+        .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
+        let _ = client_id;
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
 #[tauri::command]
 async fn remote_mcp_owner_prepare_device_decision(
+    client_id: uuid::Uuid,
     expected_revision: String,
     factor_id: String,
 ) -> Result<serde_json::Value, String> {
@@ -612,6 +642,7 @@ async fn remote_mcp_owner_prepare_device_decision(
     {
         serde_json::to_value(
             remote_mcp_device_review::remote_mcp_owner_prepare_device_decision(
+                client_id,
                 expected_revision,
                 factor_id,
             )
@@ -621,7 +652,7 @@ async fn remote_mcp_owner_prepare_device_decision(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (expected_revision, factor_id);
+        let _ = (client_id, expected_revision, factor_id);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -1298,6 +1329,7 @@ pub fn run() {
             mesh_account_peer_review,
             mesh_account_peer_approve,
             mesh_account_peer_cancel_review,
+            remote_mcp_owner_clients,
             remote_mcp_owner_snapshot,
             remote_mcp_owner_request_client,
             remote_mcp_owner_prepare_decision,
