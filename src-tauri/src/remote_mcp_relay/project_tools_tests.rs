@@ -47,6 +47,11 @@ impl Repo {
         repo.commit("Erster Stand");
         repo
     }
+    /// The folder as other programs know it. Windows also has a longer form of every path.
+    fn address(&self) -> &str {
+        let path = self.0.to_str().unwrap();
+        path.strip_prefix(r"\\?\").unwrap_or(path)
+    }
     fn write(&self, path: &str, text: impl AsRef<[u8]>) {
         let file = self.0.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -553,8 +558,8 @@ async fn reports_the_state_like_git_does() {
 
     // An upstream, and a name that the earlier status refused.
     let copy = Repo::empty();
-    copy.git(&["pull", "-q", repo.0.to_str().unwrap(), "main"]);
-    copy.git(&["remote", "add", "origin", repo.0.to_str().unwrap()]);
+    copy.git(&["pull", "-q", repo.address(), "main"]);
+    copy.git(&["remote", "add", "origin", repo.address()]);
     copy.git(&["fetch", "-q", "origin"]);
     copy.git(&[
         "switch",
@@ -804,7 +809,7 @@ async fn reading_never_fetches_from_a_server() {
     let server = Repo::filled();
     server.git(&["config", "uploadpack.allowFilter", "true"]);
     let path = |repo: &Repo| {
-        let path = repo.0.to_str().unwrap().trim_start_matches(r"\\?\");
+        let path = repo.address();
         path.replace('\\', "/")
     };
     let url = format!("file:///{}", path(&server).trim_start_matches('/'));
@@ -994,7 +999,7 @@ async fn the_users_own_ignore_list_counts() {
                 &format!("{module}::the_users_own_ignore_list_counts"),
             ])
             .env(AGAIN, "1")
-            .env("HOME", home.0.to_str().unwrap().trim_start_matches(r"\\?\"))
+            .env("HOME", home.address())
             .env_remove("XDG_CONFIG_HOME")
             .output()
             .unwrap();
@@ -1062,13 +1067,10 @@ async fn reading_changes_nothing_in_the_repository() {
         let mut files: Vec<_> = walkdir::WalkDir::new(&repo.0)
             .into_iter()
             .map(|entry| {
-                let entry = entry.unwrap();
-                let data = entry.metadata().unwrap();
-                (
-                    entry.path().to_owned(),
-                    data.len(),
-                    data.modified().unwrap(),
-                )
+                let path = entry.unwrap().into_path();
+                // Asks the file itself. Windows lists folders with times that lag behind.
+                let data = fs::symlink_metadata(&path).unwrap();
+                (path, data.len(), data.modified().unwrap())
             })
             .collect();
         files.sort();
