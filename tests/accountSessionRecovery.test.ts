@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { ohneLayout } from "./fixtures/rustLayout.ts";
 import { createAccountSessionRecovery, type SessionRecoveryState } from "../src/lib/accountSessionRecovery.ts";
 import { accountSessionRecoveryCopy } from "../src/lib/accountSessionRecoveryCopy.ts";
 
@@ -123,7 +124,7 @@ test("the mounted workspace exposes recovery without the retired MeshConnectionC
 
 test("native recovery fences identity publication and both logout paths", () => {
   const native = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
-  const auth = readFileSync(new URL("../src-tauri/src/github_app_auth.rs", import.meta.url), "utf8");
+  const auth = ohneLayout(readFileSync(new URL("../src-tauri/src/github_app_auth.rs", import.meta.url), "utf8"));
   const ensure = native.slice(native.indexOf("async fn ensure_supabase_access_token()"), native.indexOf("#[cfg(test)]", native.indexOf("async fn ensure_supabase_access_token()")));
   assert.ok(ensure.indexOf("supabase_session_transition_lock().lock().await") < ensure.indexOf("cached_supabase_access_token()"));
   const logout = native.slice(native.indexOf("async fn cloud_profile_logout("), native.indexOf("async fn load_remote_action_plans("));

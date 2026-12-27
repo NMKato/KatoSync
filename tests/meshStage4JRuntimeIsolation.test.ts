@@ -3,9 +3,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {ohneLayout} from "./fixtures/rustLayout.ts";
 const read=(path:string)=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
-const rust=read("src-tauri/src/lib.rs");
-const gh=read("src-tauri/src/github_app_auth.rs");
+const rust=ohneLayout(read("src-tauri/src/lib.rs"));
+const gh=ohneLayout(read("src-tauri/src/github_app_auth.rs"));
 const features=read("src-tauri/Cargo.toml");
 const build=read("scripts/build-mesh-qa-stage4j-candidate-macos.sh");
 const config=read("src-tauri/tauri.mesh-qa-stage4j.conf.json");
