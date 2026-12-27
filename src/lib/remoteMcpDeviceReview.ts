@@ -52,6 +52,11 @@ export function isRemoteMcpCurrentDeviceApproved(snapshot: RemoteMcpDeviceSnapsh
   return !!current && Number.isFinite(nowMs) && current.membershipState === "trusted" && current.consentStatus === "approved" &&
     current.revokeEpoch !== null && current.consentExpiresAt !== null && Date.parse(current.consentExpiresAt) > nowMs;
 }
+/** An expired device approval can only be renewed with a new client approval. */
+export function isRemoteMcpCurrentDeviceExpired(snapshot: RemoteMcpDeviceSnapshot | null, nowMs: number): boolean {
+  const expiresAt = snapshot?.currentDevice.consentExpiresAt;
+  return !!snapshot && !snapshot.canApproveDevice && !!expiresAt && Date.parse(expiresAt) <= nowMs;
+}
 export function parseRemoteMcpPreparedDeviceReview(value: unknown, expected: {
   targetClientId: string; deviceId: string; fingerprint: string; nowMs: number; allowedTools?: readonly string[];
 }): RemoteMcpPreparedDeviceReview | null {

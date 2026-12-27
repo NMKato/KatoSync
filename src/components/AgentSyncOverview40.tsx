@@ -11,19 +11,19 @@ type VM = ReturnType<typeof useKatoSyncViewModel>;
 type Navigate = (step: StepId) => void;
 const COPY = {
   de: {start:"Erste Schritte", explain:"Agent Sync sicher und schrittweise einrichten.", login:"Konto anmelden", provider:"KI-Provider prüfen", device:"Mesh-Gerät verbinden", project:"Projekt registrieren",
-    live:"Aktuelle Systemübersicht", devices:"Geräte", devicesText:"Registriert und tatsächlich verbunden", approvals:"Client-Freigaben", approvalText:"ChatGPT MCP getrennt vom Geräte-Mesh genehmigen",
+    live:"Aktuelle Systemübersicht", devices:"Geräte", devicesText:"Registriert und tatsächlich verbunden", approvals:"Client-Freigaben", approvalText:"MCP-Clients getrennt vom Geräte-Mesh genehmigen",
     projects:"Projekte", projectsText:"Aus der lokalen Projektregistrierung", open:"Öffnen", manage:"Verwalten", connected:"Verbunden", registered:"Registriert",
     unknown:"Nicht bestätigt", pending:"Noch nicht abgeschlossen", none:"Noch kein Projekt", verify:"Status prüfen", source:"Nur nachgewiesene Zustände, keine simulierten Daten"},
   en: {start:"Getting started", explain:"Set up Agent Sync safely, step by step.", login:"Sign in", provider:"Check AI provider", device:"Connect Mesh device", project:"Register project",
-    live:"System overview", devices:"Devices", devicesText:"Registered and actually connected", approvals:"Client permissions", approvalText:"Approve ChatGPT MCP separately from device Mesh",
+    live:"System overview", devices:"Devices", devicesText:"Registered and actually connected", approvals:"Client permissions", approvalText:"Approve MCP clients separately from device Mesh",
     projects:"Projects", projectsText:"From the local project registry", open:"Open", manage:"Manage", connected:"Connected", registered:"Registered",
     unknown:"Not verified", pending:"Not yet complete", none:"No project registered", verify:"Check status", source:"Only verified states, no simulated data"},
   es: {start:"Primeros pasos", explain:"Configura Agent Sync con seguridad.", login:"Iniciar sesión", provider:"Comprobar proveedor", device:"Conectar equipo Mesh", project:"Registrar proyecto",
-    live:"Vista del sistema", devices:"Dispositivos", devicesText:"Registrados y conectados", approvals:"Permisos del cliente", approvalText:"Autorizar ChatGPT MCP por separado",
+    live:"Vista del sistema", devices:"Dispositivos", devicesText:"Registrados y conectados", approvals:"Permisos del cliente", approvalText:"Autorizar clientes MCP por separado",
     projects:"Proyectos", projectsText:"Registro local", open:"Abrir", manage:"Administrar", connected:"Conectado", registered:"Registrado",
     unknown:"Sin verificar", pending:"Pendiente", none:"Sin proyectos", verify:"Comprobar", source:"Solo datos reales"},
   ru: {start:"Первые шаги", explain:"Безопасная настройка Agent Sync.", login:"Войти", provider:"Проверить ИИ", device:"Подключить Mesh", project:"Добавить проект",
-    live:"Обзор системы", devices:"Устройства", devicesText:"Зарегистрированные и подключённые", approvals:"Доступ клиентов", approvalText:"Отдельное разрешение ChatGPT MCP",
+    live:"Обзор системы", devices:"Устройства", devicesText:"Зарегистрированные и подключённые", approvals:"Доступ клиентов", approvalText:"Отдельное разрешение для клиентов MCP",
     projects:"Проекты", projectsText:"Локальный реестр", open:"Открыть", manage:"Управление", connected:"Подключено", registered:"Зарегистрировано",
     unknown:"Не проверено", pending:"Не завершено", none:"Проектов нет", verify:"Проверить", source:"Только реальные данные"}
 } as const;
@@ -88,7 +88,7 @@ export function AgentSyncOverview40({ vm, onNavigate, onSelectConnection, sectio
       </article>
       <article className="ks4-summary-card">
         <div className="ks4-card-heading"><span><ShieldCheck size={19}/></span><div><h3>{copy.approvals}</h3><p>{copy.approvalText}</p></div></div>
-        <div className="ks4-mini-copy"><ShieldCheck size={18}/><span>ChatGPT MCP</span>
+        <div className="ks4-mini-copy"><ShieldCheck size={18}/><span>KatoSync MCP</span>
           <small>{copy.verify}</small></div>
         <p className="ks4-card-note">{copy.unknown} · {copy.verify}</p>
         <button type="button" className="ks4-card-action" onClick={() => onSelectConnection ? onSelectConnection("mcp") : onNavigate("agentProviders")}>{copy.manage}<ArrowRight size={15}/></button>

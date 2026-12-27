@@ -6,13 +6,63 @@ import { useT, type TKey } from "../i18n";
 import { RemoteMcpRelayPanel } from "./RemoteMcpRelayPanel";
 import { RemoteMcpCurrentDevicePanel } from "./RemoteMcpCurrentDevicePanel";
 import { RemoteMcpMfaEnrollmentPanel } from "./RemoteMcpMfaEnrollmentPanel";
-import { parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpOwnerRecovery,
-  type RemoteMcpDecision, type RemoteMcpOwnerSnapshot, type RemoteMcpPreparedReview } from "../lib/remoteMcpOwnerReview";
+import { parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpOwnerRecovery,
+  type RemoteMcpDecision, type RemoteMcpListedClient, type RemoteMcpOwnerSnapshot, type RemoteMcpPreparedReview } from "../lib/remoteMcpOwnerReview";
 
+/** Several clients, one card: each has its own approval, device consent and connection. */
 export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?: number }) {
   const { t } = useT();
   const enabled = import.meta.env.VITE_KATOOS_AUTH_QA === "1";
+  const [clients, setClients] = useState<RemoteMcpListedClient[]>([]);
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
+  const [changes, setChanges] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const onChanged = useCallback(() => setChanges(count => count + 1), []);
+  useEffect(() => {
+    if (!enabled || !window.__TAURI_INTERNALS__) return;
+    let active = true;
+    invoke("remote_mcp_owner_clients").then(raw => {
+      const listed = parseRemoteMcpClients(raw);
+      if (active && listed) { setClients(listed); setNow(Date.now()); }
+      // Without a list, such as from an older service, the first client stays usable.
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [enabled, refreshEpoch, changes]);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+
+  if (!enabled) return null;
+  const chosen = clients.find(client => client.id === chosenId) ?? null;
+  const shown = chosen ?? clients[0] ?? null;
+  const names = clients.map(client => client.name);
+  const state = ({ available, grant }: RemoteMcpListedClient): TKey => !available ? "remoteMcp.clients.unavailable" :
+    !grant || Date.parse(grant.expiresAt) <= now ? "remoteMcp.clients.none" :
+      grant.status === "approved" ? "remoteMcp.clients.approved" : "remoteMcp.clients.pending";
+  return <section className="remote-mcp-owner-card glass" id="ks40-mcp" tabIndex={-1} aria-label={t("remoteMcp.owner.title")}>
+    {clients.length > 1 ? <div className="remote-mcp-clients" role="group" aria-label={t("remoteMcp.clients.label")}>
+      {clients.map((client, index) => <button key={client.id} type="button" aria-pressed={client === shown}
+        disabled={client !== shown && (locked || !client.available)} onClick={() => setChosenId(client.id)}>
+        <strong>{client.name ? remoteMcpClientLabel(client.name, names) : t("remoteMcp.clients.unnamed", { number: index + 1 })}</strong>
+        <small>{t(state(client))}</small>
+      </button>)}
+    </div> : null}
+    <RemoteMcpClientPanel key={chosen?.id ?? "first"} clientId={shown?.id ?? null} names={names}
+      refreshEpoch={refreshEpoch} onLocked={setLocked} onChanged={onChanged} />
+  </section>;
+}
+
+function RemoteMcpClientPanel({ clientId, names, refreshEpoch, onLocked, onChanged }: {
+  clientId: string | null; names: (string | null)[]; refreshEpoch: number;
+  onLocked: (locked: boolean) => void; onChanged: () => void;
+}) {
+  const { t } = useT();
   const [snapshot, setSnapshot] = useState<RemoteMcpOwnerSnapshot | null>(null);
+  // Stays known while the state is read again, so a running connection keeps its client.
+  const [target, setTarget] = useState<RemoteMcpOwnerSnapshot["targetClient"] | null>(null);
   const [review, setReview] = useState<RemoteMcpPreparedReview | null>(null);
   const [factorId, setFactorId] = useState("");
   const [code, setCode] = useState("");
@@ -41,8 +91,8 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
   const acceptSnapshot = (raw: unknown, operation: number) => {
     if (!mounted.current || operation !== generation.current) return;
     const observed = parseRemoteMcpOwnerSnapshot(raw);
-    if (!observed) throw new Error("invalid_native_receipt");
-    setSnapshot(observed);
+    if (!observed || (clientId && observed.targetClient.id !== clientId)) throw new Error("invalid_native_receipt");
+    setSnapshot(observed); setTarget(observed.targetClient);
     setFactorId(current => observed.factors.some(factor => factor.id === current)
       ? current : observed.factors[0]?.id ?? "");
     setFailure(null);
@@ -52,11 +102,11 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
     clearReview(); setSnapshot(null); setFailure(remoteMcpOwnerRecovery(cause));
   };
   const refresh = async () => {
-    if (!enabled || !window.__TAURI_INTERNALS__ || pending.current) return;
+    if (!window.__TAURI_INTERNALS__ || pending.current) return;
     const operation = ++generation.current;
     pending.current = true; setBusy(true); setNotice(null); setFailure(null);
     clearReview(); setSnapshot(null);
-    try { acceptSnapshot(await invoke("remote_mcp_owner_snapshot"), operation); }
+    try { acceptSnapshot(await invoke("remote_mcp_owner_snapshot", { clientId }), operation); }
     catch (cause) { fail(cause, operation); }
     finally {
       if (mounted.current && generation.current === operation) { pending.current = false; setBusy(false); }
@@ -75,12 +125,11 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
     };
     // An account-keyed parent remount and native auth generation fence stale owner work.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, refreshEpoch]);
+  }, [refreshEpoch]);
   useEffect(() => {
-    if (!enabled) return;
     const timer = setInterval(() => setNow(Date.now()), review ? 1_000 : 60_000);
     return () => clearInterval(timer);
-  }, [enabled, review?.reviewId]);
+  }, [review?.reviewId]);
   useEffect(() => {
     if (review && review.expiresAt <= now) {
       clearReview(); setFailure("changed");
@@ -92,8 +141,10 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
     const operation = ++generation.current;
     pending.current = true; setBusy(true); setNotice(null); setFailure(null);
     try {
-      acceptSnapshot(await invoke("remote_mcp_owner_request_client", { includeGitStatus, includeTerminalProfiles }), operation);
-      if (mounted.current && operation === generation.current) setNotice("requested");
+      acceptSnapshot(await invoke("remote_mcp_owner_request_client", {
+        clientId: snapshot.targetClient.id, includeGitStatus, includeTerminalProfiles,
+      }), operation);
+      if (mounted.current && operation === generation.current) { setNotice("requested"); onChanged(); }
     } catch (cause) { fail(cause, operation); }
     finally {
       if (mounted.current && operation === generation.current) { pending.current = false; setBusy(false); }
@@ -107,7 +158,7 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
     pending.current = true; setBusy(true); setCode(""); setNotice(null); setFailure(null);
     try {
       const raw = await invoke("remote_mcp_owner_prepare_decision", {
-        action, grantId: snapshot.clientGrant.id, expectedRevision: snapshot.revision, factorId,
+        clientId: snapshot.targetClient.id, action, grantId: snapshot.clientGrant.id, expectedRevision: snapshot.revision, factorId,
       });
       if (!mounted.current || operation !== generation.current) return;
       const checked = parseRemoteMcpPreparedReview(raw, {
@@ -133,7 +184,7 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
         reviewId: currentReview.reviewId, code: enteredCode,
       }), operation);
       if (mounted.current && operation === generation.current) {
-        setNotice(currentReview.action === "approve_client" ? "approved" : "revoked");
+        setNotice(currentReview.action === "approve_client" ? "approved" : "revoked"); onChanged();
       }
     } catch (cause) { fail(cause, operation); }
     finally {
@@ -142,17 +193,20 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
     }
   };
 
-  if (!enabled) return null;
   const grantExpired = !!snapshot?.clientGrant && Date.parse(snapshot.clientGrant.expiresAt) <= now;
   const childBusy = deviceReviewBusy || enrollmentBusy || terminalReviewBusy;
+  // Changing the client would cancel an open review.
+  const locked = !!review || childBusy || (busy && !!snapshot);
+  useEffect(() => { onLocked(locked); return () => onLocked(false); }, [locked, onLocked]);
   const clientReady = snapshot?.clientGrant?.status === "approved" && !grantExpired;
   const status = !snapshot ? busy ? "loading" : "unavailable" : grantExpired ? "expired" :
     snapshot.clientGrant?.status === "approved" ? "approved" : snapshot.clientGrant ? "pending" : "notRequested";
-  return <section className="remote-mcp-owner-card glass" id="ks40-mcp" tabIndex={-1} aria-label={t("remoteMcp.owner.title")}>
+  const label = target ? remoteMcpClientLabel(target.name, names) : null;
+  return <>
     <div className="remote-mcp-owner-heading">
-      <div><ShieldCheck size={19} aria-hidden="true" /><strong>{t("remoteMcp.owner.title")}</strong></div>
+      <div><ShieldCheck size={19} aria-hidden="true" /><strong>{label ? `${label} · ` : ""}{t("remoteMcp.owner.title")}</strong></div>
       <button className="ghost compact-button" type="button" disabled={busy || !!review || childBusy}
-        onClick={() => void refresh()} aria-label={t("remoteMcp.owner.refresh")}>
+        onClick={() => { onChanged(); void refresh(); }} aria-label={t("remoteMcp.owner.refresh")}>
         <RefreshCcw size={16} className={busy ? "spin" : ""} />{t("remoteMcp.owner.refresh")}
       </button>
     </div>
@@ -166,6 +220,7 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
         <div><dt>{t("remoteMcp.owner.permissions")}</dt><dd>{t(snapshot.allowedTools.includes("terminal.run_profile") ? "remoteMcp.owner.profileScope" : snapshot.allowedTools.includes("git.status") ? "remoteMcp.owner.gitReadOnlyScope" : "remoteMcp.owner.readOnlyScope")}</dd></div>
       </dl>
       <p className="remote-mcp-owner-boundary">{t("remoteMcp.owner.deviceBoundary")}</p>
+      {grantExpired && snapshot.canRevoke && !review ? <p>{t("remoteMcp.owner.renew")}</p> : null}
       {!review ? <div className="remote-mcp-owner-actions">
         {snapshot.canRequestClient ? <>
           <label className="remote-mcp-git-opt-in"><input type="checkbox" checked={includeGitStatus} disabled={busy || childBusy || includeTerminalProfiles}
@@ -215,10 +270,10 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
       targetClientId={snapshot?.targetClient.id ?? null} factors={snapshot?.factors ?? []} allowedTools={snapshot?.allowedTools ?? []}
       canInteract={!busy && !review && !enrollmentBusy} refreshEpoch={refreshEpoch}
       onReady={setDeviceReady} onReviewBusy={setDeviceReviewBusy} onChanged={() => void refresh()} />
-    <RemoteMcpRelayPanel canStart={clientReady && deviceReady && !busy && !review && !childBusy}
+    <RemoteMcpRelayPanel clientId={target?.id ?? clientId} clientName={target?.name ?? ""} canStart={clientReady && deviceReady && !busy && !review && !childBusy}
       refreshEpoch={refreshEpoch} allowGitStatus={clientReady && !!snapshot?.allowedTools.includes("git.status")}
       allowTerminalProfiles={clientReady && !!snapshot?.allowedTools.includes("terminal.run_profile")}
       factors={snapshot?.factors ?? []} onTerminalBusy={setTerminalReviewBusy}
       canReviewTerminal={!busy && !review && !deviceReviewBusy && !enrollmentBusy} />
-  </section>;
+  </>;
 }

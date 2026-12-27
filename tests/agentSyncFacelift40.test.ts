@@ -31,7 +31,7 @@ test("Guide only confirms independently observed account, provider, Mesh and loc
   assert.doesNotMatch(guide, /invoke\(|fetch\(|WebSocket\(|localStorage\.setItem/);
 });
 test("Client permissions and discovered devices are not claimed to be approved", () => {
-  assert.match(guide, /ChatGPT MCP/);
+  assert.match(guide, /KatoSync MCP/);
   assert.match(guide, /copy\.verify/);
   assert.doesNotMatch(guide, /Client-Freigabe.*true|approval.*true|consent.*true/i);
   assert.match(provider, /<AgentSyncOverview40 vm=\{vm\} onNavigate=\{onNavigate\}/);

@@ -6,14 +6,15 @@ use crate::mesh_rc72_signed_server_qa::{
     verify_rc70_challenge_packet, verify_signed_server_notice, ExpectedServerNotice,
     PinnedServerContext,
 };
+use crate::remote_mcp_owner_review::{for_client, TARGET_CLIENT_HEADER};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
-    sync::{Mutex, OnceLock},
+    collections::{HashMap, HashSet},
+    sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::task::JoinHandle;
@@ -67,17 +68,71 @@ struct Runtime {
     task: Option<JoinHandle<()>>,
     terminal_scopes: Vec<crate::remote_mcp_terminal::Scope>,
 }
-static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
-fn runtime() -> &'static Mutex<Runtime> {
-    RUNTIME.get_or_init(|| {
-        Mutex::new(Runtime {
-            generation: 0,
+impl Runtime {
+    fn idle(generation: u64) -> Self {
+        Self {
+            generation,
             status: RelayStatus::state("idle", None),
             deadline: None,
             task: None,
             terminal_scopes: Vec::new(),
-        })
-    })
+        }
+    }
+    /// A connection without a fresh proof is never reported as connected.
+    fn observed(&self) -> RelayStatus {
+        if self.status.state == "connected" {
+            let fresh = now_ms().is_ok_and(|now| {
+                self.status
+                    .last_heartbeat_at
+                    .is_some_and(|last| now >= last && now - last < FRESH_MS)
+                    && self.status.expires_at.is_some_and(|expires| now < expires)
+            }) && self
+                .deadline
+                .is_some_and(|deadline| Instant::now() < deadline)
+                && self.task.as_ref().is_some_and(|t| !t.is_finished());
+            if !fresh {
+                return RelayStatus::state(
+                    "reconnecting",
+                    Some("REMOTE_MCP_RELAY_HEARTBEAT_EXPIRED"),
+                );
+            }
+        }
+        self.status.clone()
+    }
+}
+/// One connection per client. Ending one never touches another.
+#[derive(Default)]
+struct Relays {
+    /// Counts every start and stop of any client, so no two connections share a number.
+    generation: u64,
+    clients: HashMap<Uuid, Runtime>,
+}
+static RELAYS: OnceLock<Mutex<Relays>> = OnceLock::new();
+fn relays() -> MutexGuard<'static, Relays> {
+    RELAYS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+/// Exactly one started connection of one client in one sign-in.
+#[derive(Clone, Copy)]
+struct Link {
+    client: Uuid,
+    generation: u64,
+    owner_generation: u64,
+}
+impl Link {
+    fn current(self) -> Result<(), String> {
+        if relays()
+            .clients
+            .get(&self.client)
+            .is_none_or(|r| r.generation != self.generation)
+            || crate::native_owner_session_generation() != self.owner_generation
+        {
+            return Err("REMOTE_MCP_OWNER_CHANGED".into());
+        }
+        Ok(())
+    }
 }
 fn now_ms() -> Result<u64, String> {
     SystemTime::now()
@@ -85,26 +140,34 @@ fn now_ms() -> Result<u64, String> {
         .map(|d| d.as_millis() as u64)
         .map_err(|_| "REMOTE_MCP_RELAY_CLOCK_INVALID".into())
 }
-fn publish(generation: u64, state: &str, error: Option<&str>) {
-    let mut r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    if r.generation == generation {
+fn publish(link: Link, state: &str, error: Option<&str>) {
+    let mut relays = relays();
+    if let Some(r) = relays
+        .clients
+        .get_mut(&link.client)
+        .filter(|r| r.generation == link.generation)
+    {
         r.status = RelayStatus::state(state, error);
         r.deadline = None;
         r.terminal_scopes.clear();
     }
 }
 fn publish_ack(
-    generation: u64,
-    owner_generation: u64,
+    link: Link,
     acknowledged_at: u64,
     expires: u64,
     ticket: &Ticket,
     projects: &[git_status::ApprovedProject],
 ) -> Result<(), String> {
-    let mut r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    if r.generation != generation || crate::native_owner_session_generation() != owner_generation {
-        return Err("REMOTE_MCP_OWNER_CHANGED".into());
-    }
+    let mut relays = relays();
+    let r = relays
+        .clients
+        .get_mut(&link.client)
+        .filter(|r| {
+            r.generation == link.generation
+                && crate::native_owner_session_generation() == link.owner_generation
+        })
+        .ok_or("REMOTE_MCP_OWNER_CHANGED")?;
     let now = now_ms()?;
     if expires <= now || now < acknowledged_at || now.saturating_sub(acknowledged_at) >= FRESH_MS {
         return Err("REMOTE_MCP_RELAY_HEARTBEAT_EXPIRED".into());
@@ -118,11 +181,11 @@ fn publish_ack(
         projects
             .iter()
             .map(|project| crate::remote_mcp_terminal::Scope {
-                relay_generation: generation,
-                owner_generation,
+                relay_generation: link.generation,
+                owner_generation: link.owner_generation,
                 owner_id: ticket.owner_id,
                 tenant_id: ticket.tenant_id,
-                oauth_client_id: ticket.oauth_client_id.expect("validated terminal ticket"),
+                oauth_client_id: link.client,
                 grant_id: ticket.grant_id,
                 device_id: ticket.device_id,
                 project_id: project.id.clone(),
@@ -150,56 +213,57 @@ fn publish_ack(
     r.deadline = Some(Instant::now() + Duration::from_millis(expires - now));
     Ok(())
 }
-pub(crate) fn remote_mcp_relay_status() -> RelayStatus {
-    let r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    if r.status.state == "connected" {
-        let fresh = now_ms().is_ok_and(|now| {
-            r.status
-                .last_heartbeat_at
-                .is_some_and(|last| now >= last && now - last < FRESH_MS)
-                && r.status.expires_at.is_some_and(|expires| now < expires)
-        }) && r.deadline.is_some_and(|deadline| Instant::now() < deadline)
-            && r.task.as_ref().is_some_and(|t| !t.is_finished());
-        if !fresh {
-            return RelayStatus::state("reconnecting", Some("REMOTE_MCP_RELAY_HEARTBEAT_EXPIRED"));
-        }
-    }
-    r.status.clone()
+/// Without a client this reports the most active connection of all, so a running one
+/// stays visible, and can be ended, while the clients cannot be read.
+pub(crate) fn remote_mcp_relay_status(client: Option<Uuid>) -> RelayStatus {
+    const ACTIVITY: [&str; 4] = ["blocked", "reconnecting", "connecting", "connected"];
+    relays()
+        .clients
+        .iter()
+        .filter(|(id, _)| client.is_none_or(|client| client == **id))
+        .map(|(_, r)| r.observed())
+        .max_by_key(|status| ACTIVITY.iter().position(|state| *state == status.state))
+        .unwrap_or_else(|| RelayStatus::state("idle", None))
 }
 pub(crate) fn invalidate_owner_session() {
-    let mut r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    r.generation = r.generation.wrapping_add(1);
-    if let Some(task) = r.task.take() {
+    let ended = std::mem::take(&mut relays().clients);
+    for task in ended.into_values().filter_map(|r| r.task) {
         task.abort();
     }
-    r.status = RelayStatus::state("idle", None);
-    r.deadline = None;
-    r.terminal_scopes.clear();
-    drop(r);
     crate::remote_mcp_terminal::invalidate();
 }
-async fn reserve() -> u64 {
+async fn reserve(client: Uuid) -> u64 {
     let (generation, old) = {
-        let mut r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        r.generation = r.generation.wrapping_add(1);
-        r.status = RelayStatus::state("idle", None);
-        r.deadline = None;
-        r.terminal_scopes.clear();
-        (r.generation, r.task.take())
+        let mut relays = relays();
+        relays.generation = relays.generation.wrapping_add(1);
+        let generation = relays.generation;
+        (
+            generation,
+            relays.clients.insert(client, Runtime::idle(generation)),
+        )
     };
-    crate::remote_mcp_terminal::invalidate();
     if let Some(old) = old {
-        old.abort();
-        let _ = old.await;
+        crate::remote_mcp_terminal::end_relay(old.generation);
+        if let Some(task) = old.task {
+            task.abort();
+            let _ = task.await;
+        }
     }
     generation
 }
-pub(crate) async fn remote_mcp_relay_stop() -> RelayStatus {
-    reserve().await;
-    remote_mcp_relay_status()
+/// Without a client this ends every connection.
+pub(crate) async fn remote_mcp_relay_stop(client: Option<Uuid>) -> RelayStatus {
+    let ending: Vec<Uuid> = match client {
+        Some(client) => vec![client],
+        None => relays().clients.keys().copied().collect(),
+    };
+    for client in ending {
+        reserve(client).await;
+    }
+    remote_mcp_relay_status(client)
 }
 pub(crate) async fn remote_mcp_relay_projects() -> Result<serde_json::Value, String> {
-    let owner = crate::remote_mcp_owner_review::context().await?;
+    let owner = crate::remote_mcp_owner_review::context(None).await?;
     let registry = crate::project_registry::project_registry_load()
         .map_err(|_| "REMOTE_MCP_GIT_REGISTRY_INVALID".to_string())?
         .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
@@ -209,16 +273,19 @@ pub(crate) async fn remote_mcp_relay_projects() -> Result<serde_json::Value, Str
 }
 /// Liefert ausschließlich den frischen, lokal ausgewählten CLI-Projektkontext.
 pub(crate) fn terminal_review_scope(
+    client: Uuid,
     project_id: &str,
 ) -> Result<crate::remote_mcp_terminal::Scope, String> {
-    let observed = remote_mcp_relay_status();
+    let observed = remote_mcp_relay_status(Some(client));
     if observed.state != "connected" || !observed.terminal_profiles_enabled {
         return Err("REMOTE_MCP_TERMINAL_CONNECTION_REQUIRED".into());
     }
     let scope = {
-        let r = runtime()
-            .lock()
-            .map_err(|_| "REMOTE_MCP_TERMINAL_CONNECTION_REQUIRED")?;
+        let relays = relays();
+        let r = relays
+            .clients
+            .get(&client)
+            .ok_or("REMOTE_MCP_TERMINAL_CONNECTION_REQUIRED")?;
         let scope = r
             .terminal_scopes
             .iter()
@@ -244,6 +311,7 @@ pub(crate) fn terminal_review_scope(
     Ok(scope)
 }
 pub(crate) async fn remote_mcp_relay_start(
+    client: Uuid,
     project_ids: Vec<String>,
     allow_terminal_profiles: bool,
 ) -> Result<RelayStatus, String> {
@@ -262,15 +330,23 @@ pub(crate) async fn remote_mcp_relay_start(
             .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
         git_status::approve_projects(&registry, &project_ids).map_err(str::to_owned)?
     };
-    let generation = reserve().await;
-    let mut r = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    if r.generation != generation || owner_generation != crate::native_owner_session_generation() {
-        return Err("REMOTE_MCP_OWNER_CHANGED".into());
-    }
+    let link = Link {
+        client,
+        generation: reserve(client).await,
+        owner_generation,
+    };
+    let mut relays = relays();
+    let r = relays
+        .clients
+        .get_mut(&client)
+        .filter(|r| {
+            r.generation == link.generation
+                && owner_generation == crate::native_owner_session_generation()
+        })
+        .ok_or("REMOTE_MCP_OWNER_CHANGED")?;
     r.status = RelayStatus::state("connecting", None);
     r.task = Some(tokio::spawn(supervise(
-        generation,
-        owner_generation,
+        link,
         projects,
         allow_terminal_profiles,
     )));
@@ -298,18 +374,6 @@ fn server_key() -> Result<(String, VerifyingKey), String> {
         VerifyingKey::from_bytes(&bytes).map_err(|_| "REMOTE_MCP_RELAY_PIN_INVALID".to_string())?;
     Ok((pin.kid, key))
 }
-fn current(generation: u64, owner_generation: u64) -> Result<(), String> {
-    if runtime()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .generation
-        != generation
-        || crate::native_owner_session_generation() != owner_generation
-    {
-        return Err("REMOTE_MCP_OWNER_CHANGED".into());
-    }
-    Ok(())
-}
 fn transient(code: &str) -> bool {
     matches!(
         code,
@@ -322,36 +386,28 @@ fn transient(code: &str) -> bool {
     )
 }
 async fn supervise(
-    generation: u64,
-    owner_generation: u64,
+    link: Link,
     projects: Vec<git_status::ApprovedProject>,
     allow_terminal_profiles: bool,
 ) {
     let mut backoff = 1;
     loop {
-        if current(generation, owner_generation).is_err() {
+        if link.current().is_err() {
             return;
         }
-        publish(generation, "connecting", None);
-        match session(
-            generation,
-            owner_generation,
-            &projects,
-            allow_terminal_profiles,
-        )
-        .await
-        {
+        publish(link, "connecting", None);
+        match session(link, &projects, allow_terminal_profiles).await {
             Ok(()) => {
                 backoff = 1;
-                publish(generation, "reconnecting", None);
+                publish(link, "reconnecting", None);
             }
             Err(code) if transient(&code) => {
-                publish(generation, "reconnecting", Some(&code));
+                publish(link, "reconnecting", Some(&code));
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(16);
             }
             Err(code) => {
-                publish(generation, "blocked", Some(&code));
+                publish(link, "blocked", Some(&code));
                 return;
             }
         }
@@ -469,10 +525,12 @@ fn valid_ticket(
     now: u64,
     projects: &[git_status::ApprovedProject],
 ) -> Result<(), String> {
-    valid_ticket_with_profiles(t, owner, device, key, now, projects, false)
+    let client = t.oauth_client_id.unwrap_or_default();
+    valid_ticket_with_profiles(t, client, owner, device, key, now, projects, false)
 }
 fn valid_ticket_with_profiles(
     t: &Ticket,
+    client: Uuid,
     owner: Uuid,
     device: Uuid,
     key: &SigningKey,
@@ -504,6 +562,7 @@ fn valid_ticket_with_profiles(
         || t.protocol != "rc67-beta-native-v1"
         || t.owner_id != owner
         || t.device_id != device
+        || t.oauth_client_id != Some(client)
         || ids.iter().any(|id| {
             !(1..=8).contains(&id.get_version_num())
                 || !matches!(id.get_variant(), uuid::Variant::RFC4122)
@@ -535,7 +594,6 @@ fn valid_ticket_with_profiles(
             !t.native_tool_names.is_empty()
         } else {
             t.native_tool_names != expected_names
-                || t.oauth_client_id.is_none_or(|id| id.is_nil())
                 || t.authority_revision.as_ref().is_none_or(|revision| {
                     revision.len() != 64
                         || !revision
@@ -573,12 +631,14 @@ fn remaining_execution_ms(deadline: u64, now: u64) -> Result<u64, String> {
 /// the inner opaque ticket and device-signature checks remain mandatory.
 fn websocket_request(
     ticket: &Ticket,
+    client: Uuid,
     owner: Uuid,
     device: Uuid,
     token: &str,
 ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
     if ticket.owner_id != owner
         || ticket.device_id != device
+        || ticket.oauth_client_id != Some(client)
         || ticket.route != "/api/device-relay/socket"
     {
         return Err("REMOTE_MCP_RELAY_TICKET_SCOPE_INVALID".into());
@@ -601,11 +661,16 @@ fn websocket_request(
     request
         .headers_mut()
         .insert("X-KatoSync-Relay-Ticket", opaque_ticket);
-    request.headers_mut().insert(
-        "X-KatoSync-Relay-Device",
-        HeaderValue::from_str(&device.to_string())
-            .map_err(|_| "REMOTE_MCP_RELAY_TICKET_INVALID".to_string())?,
-    );
+    for (name, id) in [
+        ("X-KatoSync-Relay-Device", device),
+        (TARGET_CLIENT_HEADER, client),
+    ] {
+        request.headers_mut().insert(
+            name,
+            HeaderValue::from_str(&id.to_string())
+                .map_err(|_| "REMOTE_MCP_RELAY_TICKET_INVALID".to_string())?,
+        );
+    }
     Ok(request)
 }
 
@@ -680,12 +745,11 @@ fn verify_presence_ack(
 }
 
 async fn session(
-    generation: u64,
-    owner_generation: u64,
+    link: Link,
     projects: &[git_status::ApprovedProject],
     allow_terminal_profiles: bool,
 ) -> Result<(), String> {
-    current(generation, owner_generation)?;
+    link.current()?;
     let owner_string = tokio::time::timeout(
         AUTH_TIMEOUT,
         crate::github_app_auth::verified_katosync_user_classified(),
@@ -726,9 +790,8 @@ async fn session(
         .build()
         .map_err(|_| "REMOTE_MCP_RELAY_UNAVAILABLE".to_string())?;
     let device = own_device(&client, &token, owner, &key).await?;
-    current(generation, owner_generation)?;
-    let response = client
-        .post(format!("{HOST}/api/device-relay/ticket"))
+    link.current()?;
+    let response = for_client(client.post(format!("{HOST}/api/device-relay/ticket")), Some(link.client))
         .bearer_auth(token.as_str())
         .json(&if projects.is_empty() { serde_json::json!({"deviceId":device}) }
             else {
@@ -746,6 +809,7 @@ async fn session(
         .map_err(|_| "REMOTE_MCP_RELAY_RESPONSE_INVALID".to_string())?;
     valid_ticket_with_profiles(
         &ticket,
+        link.client,
         owner,
         device,
         &key,
@@ -760,10 +824,10 @@ async fn session(
         // of minting unused tickets in a tight loop or sending an overlong frame.
         let wait = ticket.expires_at_ms.saturating_sub(now_ms()?).min(FRESH_MS);
         tokio::time::sleep(Duration::from_millis(wait.saturating_add(100))).await;
-        current(generation, owner_generation)?;
+        link.current()?;
         return Ok(());
     }
-    current(generation, owner_generation)?;
+    link.current()?;
     let (kid, verifying_key) = server_key()?;
     let pin = PinnedServerContext {
         kid: &kid,
@@ -774,8 +838,8 @@ async fn session(
         device_id: device,
         session_id: ticket.session_id,
     };
-    let request = websocket_request(&ticket, owner, device, token.as_str())?;
-    current(generation, owner_generation)?;
+    let request = websocket_request(&ticket, link.client, owner, device, token.as_str())?;
+    link.current()?;
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(7),
         connect_async_with_config(
@@ -812,7 +876,7 @@ async fn session(
     let mut pending_presence: Option<(u64, u64)> = None;
     let mut pending_result: Option<(Uuid, u64, u64)> = None;
     loop {
-        current(generation, owner_generation)?;
+        link.current()?;
         let now = now_ms()?;
         let elapsed = start_mono.elapsed().as_millis() as u64;
         if renewal_due(now, start_wall, elapsed, renew_at)? {
@@ -872,7 +936,7 @@ async fn session(
             Err(_) => continue,
         };
         let received = now_ms()?;
-        current(generation, owner_generation)?;
+        link.current()?;
         // A packet can arrive after the pre-read boundary check. Rotate the
         // expired session before interpreting it as an authority violation.
         if renewal_due(
@@ -904,14 +968,7 @@ async fn session(
                         .expires_at_ms
                         .min(ticket.expires_at_ms)
                         .min(sent.saturating_add(FRESH_MS));
-                    publish_ack(
-                        generation,
-                        owner_generation,
-                        received,
-                        lease_expires,
-                        &ticket,
-                        projects,
-                    )?;
+                    publish_ack(link, received, lease_expires, &ticket, projects)?;
                 }
                 Some("rc69.result.accepted") => {
                     let (request_id, device_sequence, _) = pending_result
@@ -949,9 +1006,7 @@ async fn session(
             return Err("REMOTE_MCP_RELAY_HEARTBEAT_EXPIRED".into());
         }
         let authority = git_status::DispatchAuthority {
-            client_id: ticket
-                .oauth_client_id
-                .ok_or("REMOTE_MCP_RELAY_TICKET_SCOPE_INVALID")?,
+            client_id: link.client,
             revision: ticket
                 .authority_revision
                 .as_deref()
@@ -1024,15 +1079,15 @@ async fn session(
             .min(ticket.expires_at_ms)
             .min(lease_expires)
             .min(renew_at);
-        current(generation, owner_generation)?;
+        link.current()?;
         enum NativeResult {
             Git(crate::mesh_rc69_readonly_qa::NativeGitStatus),
             Terminal(terminal_profile::ProfileResult),
         }
         let result = if let Some(request) = &terminal {
-            let scope = terminal_review_scope(&project.id)?;
-            if scope.relay_generation != generation
-                || scope.owner_generation != owner_generation
+            let scope = terminal_review_scope(link.client, &project.id)?;
+            if scope.relay_generation != link.generation
+                || scope.owner_generation != link.owner_generation
                 || scope.owner_id != owner
                 || scope.tenant_id != ticket.tenant_id
                 || scope.grant_id != ticket.grant_id
@@ -1053,7 +1108,7 @@ async fn session(
                 },
                 now_ms()?,
             )?;
-            current(generation, owner_generation)?;
+            link.current()?;
             NativeResult::Terminal(
                 terminal_profile::run(
                     project,
@@ -1073,7 +1128,7 @@ async fn session(
                 .map_err(str::to_owned)?,
             )
         };
-        current(generation, owner_generation)?;
+        link.current()?;
         let completed = now_ms()?;
         if completed >= execution_expires
             || start_wall
@@ -1114,7 +1169,7 @@ async fn session(
             }
         }
         .map_err(str::to_owned)?;
-        current(generation, owner_generation)?;
+        link.current()?;
         let sending = now_ms()?;
         if renewal_due(
             sending,
@@ -1440,6 +1495,78 @@ mod tests {
     }
 
     #[test]
+    fn ticket_of_another_client_or_without_a_client_is_rejected() {
+        let fixture = connector_fixture();
+        let now = fixture["nowMs"].as_u64().unwrap();
+        let key = SigningKey::from_bytes(&[19; 32]);
+        let mut ticket: Ticket = serde_json::from_value(fixture["ticket"].clone()).unwrap();
+        let client = ticket.oauth_client_id.unwrap();
+        let check = |ticket: &Ticket, client| {
+            let (owner, device) = (ticket.owner_id, ticket.device_id);
+            valid_ticket_with_profiles(ticket, client, owner, device, &key, now, &[], false)
+        };
+        assert!(check(&ticket, client).is_ok());
+        assert!(check(&ticket, Uuid::new_v4()).is_err());
+        ticket.oauth_client_id = None;
+        assert!(check(&ticket, client).is_err());
+    }
+
+    #[tokio::test]
+    async fn each_client_keeps_its_own_connection_until_sign_out() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/beta4_terminal_profile_wire.json"
+        ))
+        .unwrap();
+        let ticket: Ticket = serde_json::from_value(fixture["ticket"].clone()).unwrap();
+        let registry = serde_json::json!({"schemaVersion":1,"projects":[{"id":"katosync","rootPath":std::env::temp_dir(),"focus":{"status":"active"}}]});
+        let projects = git_status::approve_projects(&registry, &["katosync".into()]).unwrap();
+        let state = |client: Option<Uuid>| remote_mcp_relay_status(client).state;
+        let connect = async |client: Uuid| {
+            let link = Link {
+                client,
+                generation: reserve(client).await,
+                owner_generation: crate::native_owner_session_generation(),
+            };
+            assert_eq!(state(Some(client)), "idle");
+            relays().clients.get_mut(&client).unwrap().task =
+                Some(tokio::spawn(std::future::pending::<()>()));
+            let now = now_ms().unwrap();
+            publish_ack(link, now, now + 30_000, &ticket, &projects).unwrap();
+            assert_eq!(
+                relays().clients[&client].terminal_scopes[0].oauth_client_id,
+                client
+            );
+            assert_eq!(state(Some(client)), "connected");
+            link
+        };
+        assert_eq!(state(None), "idle");
+        let first = connect(Uuid::new_v4()).await;
+        let second = connect(Uuid::new_v4()).await;
+        assert_ne!(first.generation, second.generation);
+
+        remote_mcp_relay_stop(Some(first.client)).await;
+        // A late report of the ended connection must not revive it.
+        publish(first, "connecting", None);
+        assert_eq!(state(Some(first.client)), "idle");
+        assert!(first.current().is_err());
+        assert_eq!(state(Some(second.client)), "connected");
+        assert!(second.current().is_ok());
+        // Without a client the running connection stays visible and can be ended.
+        assert_eq!(state(None), "connected");
+        let first = connect(first.client).await;
+        assert_eq!(remote_mcp_relay_stop(None).await.state, "idle");
+        for link in [first, second] {
+            assert_eq!(state(Some(link.client)), "idle");
+            assert!(link.current().is_err());
+        }
+
+        let second = connect(second.client).await;
+        invalidate_owner_session();
+        assert_eq!(state(None), "idle");
+        assert!(second.current().is_err());
+    }
+
+    #[test]
     fn relay_pin_is_independent_and_valid() {
         let (kid, key) = server_key().unwrap();
         assert_eq!(kid, "katosync_beta4_relay_20261118c");
@@ -1474,6 +1601,7 @@ mod tests {
         let projects = git_status::approve_projects(&registry, &["katosync".into()]).unwrap();
         assert!(valid_ticket_with_profiles(
             &ticket,
+            ticket.oauth_client_id.unwrap(),
             ticket.owner_id,
             ticket.device_id,
             &key,
@@ -1484,6 +1612,7 @@ mod tests {
         .is_ok());
         assert!(valid_ticket_with_profiles(
             &ticket,
+            ticket.oauth_client_id.unwrap(),
             ticket.owner_id,
             ticket.device_id,
             &key,
@@ -1494,6 +1623,7 @@ mod tests {
         .is_err());
         assert!(valid_ticket_with_profiles(
             &ticket,
+            ticket.oauth_client_id.unwrap(),
             ticket.owner_id,
             ticket.device_id,
             &key,
@@ -1508,6 +1638,7 @@ mod tests {
     fn websocket_owner_bearer_is_bound_to_fixed_origin_and_sensitive_headers() {
         let fixture = connector_fixture();
         let mut ticket: Ticket = serde_json::from_value(fixture["ticket"].clone()).unwrap();
+        let client = ticket.oauth_client_id.unwrap();
         let owner = ticket.owner_id;
         let device = ticket.device_id;
         let claims = serde_json::json!({
@@ -1524,7 +1655,7 @@ mod tests {
             )
         };
         let token = encode(&claims);
-        let request = websocket_request(&ticket, owner, device, &token).unwrap();
+        let request = websocket_request(&ticket, client, owner, device, &token).unwrap();
         assert_eq!(request.uri().scheme_str(), Some("wss"));
         assert_eq!(request.uri().host(), Some("remote-mcp.katoos.de"));
         assert_eq!(request.uri().path(), "/api/device-relay/socket");
@@ -1540,6 +1671,10 @@ mod tests {
                 .unwrap(),
             device.to_string()
         );
+        assert_eq!(
+            request.headers()[TARGET_CLIENT_HEADER].to_str().unwrap(),
+            client.to_string()
+        );
         let diagnostic = format!("{request:?}");
         assert!(!diagnostic.contains(&token));
         assert!(!diagnostic.contains(&ticket.ticket));
@@ -1550,11 +1685,14 @@ mod tests {
         ] {
             let mut changed = claims.clone();
             changed[key] = value;
-            assert!(websocket_request(&ticket, owner, device, &encode(&changed)).is_err());
+            let token = encode(&changed);
+            assert!(websocket_request(&ticket, client, owner, device, &token).is_err());
         }
-        assert!(websocket_request(&ticket, Uuid::new_v4(), device, &token).is_err());
-        assert!(websocket_request(&ticket, owner, Uuid::new_v4(), &token).is_err());
+        let other = Uuid::new_v4();
+        assert!(websocket_request(&ticket, other, owner, device, &token).is_err());
+        assert!(websocket_request(&ticket, client, other, device, &token).is_err());
+        assert!(websocket_request(&ticket, client, owner, other, &token).is_err());
         ticket.route = "wss://untrusted.invalid/collect".into();
-        assert!(websocket_request(&ticket, owner, device, &token).is_err());
+        assert!(websocket_request(&ticket, client, owner, device, &token).is_err());
     }
 }
