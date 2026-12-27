@@ -1820,11 +1820,11 @@ export function MeshConnectionCard({refreshEpoch=0}:{refreshEpoch?:number}) {
         <div className="vision-mesh-lan-fields">
           <label className="vision-mesh-field">{t("mesh.stage4w.localIp")}
             <input value={lanQaLocalIp} autoComplete="off" spellCheck={false}
-              placeholder="192.168.178.97" maxLength={15}
+              placeholder="192.168.1.10" maxLength={15}
               onChange={e=>setLanQaLocalIp(e.target.value)}/></label>
           <label className="vision-mesh-field">{t("mesh.stage4w.peerIp")}
             <input value={lanQaPeerIp} autoComplete="off" spellCheck={false}
-              placeholder="192.168.178.162" maxLength={15}
+              placeholder="192.168.1.20" maxLength={15}
               onChange={e=>setLanQaPeerIp(e.target.value)}/></label>
           <label className="vision-mesh-field">{t("mesh.stage4w.port")}
             <input value={lanQaPort} inputMode="numeric" maxLength={5}

@@ -6,10 +6,12 @@ use super::super::{Denial as FenceDenial, QaLocalRevocationGate};
 use super::{accept_pinned_signed_revoke, QaSignedRevokeNotice};
 use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
+use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -100,6 +102,8 @@ impl QaDurableRevocationJournal {
         let bytes: [u8; 32] = digest.finalize().into();
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
+        #[cfg(windows)]
+        crate::mesh_durable_lease_qa::windows_marker::write_through(&mut opts);
         #[cfg(unix)]
         opts.mode(0o600);
         let mut f = opts.open(self.path()).map_err(|e| {
@@ -114,9 +118,11 @@ impl QaDurableRevocationJournal {
             .and_then(|_| f.write_all(&bytes))
             .and_then(|_| f.sync_all())
             .map_err(|_| StoreDenial::StorageFailure)?;
+        #[cfg(not(windows))]
         File::open(&self.root)
             .and_then(|d| d.sync_all())
-            .map_err(|_| StoreDenial::StorageFailure)
+            .map_err(|_| StoreDenial::StorageFailure)?;
+        Ok(())
     }
 }
 

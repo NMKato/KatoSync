@@ -70,14 +70,39 @@ export async function verifyReleaseResources(projectRoot,platformTarget=target()
     checkBinaryMagic(file,platformTarget.startsWith("win32"));
     if(await hashFile(file)!==digest)reject("RELEASE_SHA256_MISMATCH");
   }
+  // A locked executable is not a complete package when its declared dynamic
+  // dependencies are absent. Optional for statically linked resource builds.
+  let verifiedLibraries=0;
+  if(Object.hasOwn(lock,"popplerDylibs")){
+    const libraries=lock.popplerDylibs;
+    if(!platformTarget.startsWith("darwin")||!libraries||typeof libraries!=="object"||
+       Array.isArray(libraries)||Object.keys(libraries).length===0)
+      reject("RELEASE_DYLIB_LOCK_INVALID");
+    for(const [name,digest] of Object.entries(libraries)){
+      if(!/^[A-Za-z0-9_+.-]+\.dylib$/.test(name)||name.startsWith("."))
+        reject("RELEASE_DYLIB_NAME_INVALID");
+      if(typeof digest!=="string"||!/^[a-f0-9]{64}$/.test(digest))
+        reject("RELEASE_HASH_NOT_LOCKED");
+      const file=resolve(root,"poppler","libs",name);
+      let stat;
+      try{stat=lstatSync(file);}catch{reject("RELEASE_LOCKED_DYLIB_MISSING");}
+      if(!stat.isFile()||stat.size<4)reject("RELEASE_LOCKED_DYLIB_INVALID");
+      if(realpathSync(file)!==file)reject("RELEASE_BINARY_SYMLINK_FORBIDDEN");
+      checkBinaryMagic(file,false);
+      if(await hashFile(file)!==digest)reject("RELEASE_SHA256_MISMATCH");
+      verifiedLibraries++;
+    }
+  }
   // The SHA lock is an integrity gate, NOT a substitute for manual license
   // approval, platform smoke tests, code-signing or notarization.
-  return {target:platformTarget,verified:expected.length};
+  return {target:platformTarget,verified:expected.length,
+    ...(verifiedLibraries?{verifiedLibraries}: {})};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{
     const result=await verifyReleaseResources(resolve(here,".."));
     console.log(`RELEASE_RESOURCES_VERIFIED ${result.target} ${result.verified}`);
+    if(result.verifiedLibraries)console.log(`RELEASE_DEPENDENCIES_VERIFIED ${result.target} ${result.verifiedLibraries}`);
   }catch(error){
     console.error(`RELEASE_BLOCKED: ${error.message}`);
     process.exitCode=1;

@@ -5,10 +5,12 @@
 use super::{ChannelBinding, MeshLeaseMachine};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
+use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::Path,
 };
@@ -156,6 +158,8 @@ fn apply_test_only_verified_revoke(
     let dest = journal_path(root)?;
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
+    #[cfg(windows)]
+    crate::mesh_durable_lease_qa::windows_marker::write_through(&mut opts);
     #[cfg(unix)]
     opts.mode(0o600);
     let mut f = opts.open(dest).map_err(|e| {
@@ -171,9 +175,11 @@ fn apply_test_only_verified_revoke(
         .and_then(|_| f.write_all(&digest))
         .and_then(|_| f.sync_all())
         .map_err(|_| Denial::StorageFailure)?;
+    #[cfg(not(windows))]
     File::open(root)
         .and_then(|d| d.sync_all())
-        .map_err(|_| Denial::StorageFailure)
+        .map_err(|_| Denial::StorageFailure)?;
+    Ok(())
 }
 fn restart_closed(mesh: &mut MeshLeaseMachine, root: &Path) -> Result<Startup, Denial> {
     // The recovery entry MUST revoke first. Even an inaccessible or unsafe

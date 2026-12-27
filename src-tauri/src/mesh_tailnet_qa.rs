@@ -25,6 +25,7 @@ const OPT_IN: &str = "KATOSYNC_STAGE4AA_TAILNET_QA_ONCE";
 const OPT_IN_VALUE: &str = "OWNER_LAUNCHED_TAILNET_QA_ONLY";
 const LAN_OPT_IN: &str = "KATOSYNC_STAGE4W_LAN_QA_ONCE";
 const LAN_OPT_IN_VALUE: &str = "OWNER_LAUNCHED_QA_ONLY";
+#[cfg(target_os = "macos")]
 const TAILSCALE_MACOS_BIN: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const TAILNET_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const STATUS_BYTES_MAX: usize = 131_072;
@@ -125,24 +126,58 @@ fn verify_daemon_snapshot(doc: &Value, local: Ipv4Addr, remote: Ipv4Addr) -> Res
     Ok(())
 }
 
-/// Fixed, non-shell command and bounded result; no path from CLI input.
-pub(crate) async fn verify_live_tailnet(local: Ipv4Addr, remote: Ipv4Addr) -> Result<(), String> {
-    let output = timeout(
-        TAILNET_STATUS_TIMEOUT,
-        Command::new(TAILSCALE_MACOS_BIN)
-            .arg("status")
-            .arg("--json")
-            .kill_on_drop(true)
-            .output(),
-    )
+/// Both discovery and revalidation use this exact command. Never resolve a
+/// binary from PATH or consume a path from a registration or the frontend.
+#[cfg(target_os = "macos")]
+fn status_command() -> Result<Command, String> {
+    Ok(Command::new(TAILSCALE_MACOS_BIN))
+}
+
+#[cfg(all(windows, feature = "ux4-mesh-qa"))]
+fn status_command() -> Result<Command, String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(r"C:\Program Files\Tailscale\tailscale.exe");
+    command.creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
+}
+
+#[cfg(not(any(target_os = "macos", all(windows, feature = "ux4-mesh-qa"))))]
+fn status_command() -> Result<Command, String> {
+    Err("MESH_STAGE4AA_TAILSCALE_UNAVAILABLE".into())
+}
+
+pub(crate) async fn tailnet_snapshot() -> Result<Value, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    const UNAVAILABLE: &str = "MESH_STAGE4AA_TAILSCALE_UNAVAILABLE";
+    let mut child = status_command()?
+        .args(["status", "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| UNAVAILABLE)?;
+    let stdout = child.stdout.take().ok_or(UNAVAILABLE)?;
+    timeout(TAILNET_STATUS_TIMEOUT, async {
+        let mut bytes = Vec::new();
+        stdout
+            .take(STATUS_BYTES_MAX as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if bytes.len() > STATUS_BYTES_MAX || !child.wait().await.map_err(|_| UNAVAILABLE)?.success()
+        {
+            return Err(UNAVAILABLE.to_string());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.to_string())
+    })
     .await
-    .map_err(|_| "MESH_STAGE4AA_TAILSCALE_UNAVAILABLE".to_string())?
-    .map_err(|_| "MESH_STAGE4AA_TAILSCALE_UNAVAILABLE".to_string())?;
-    if !output.status.success() || output.stdout.len() > STATUS_BYTES_MAX {
-        return Err("MESH_STAGE4AA_TAILSCALE_UNAVAILABLE".into());
-    }
-    let snapshot: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "MESH_STAGE4AA_TAILSCALE_UNAVAILABLE".to_string())?;
+    .map_err(|_| UNAVAILABLE.to_string())?
+}
+
+pub(crate) async fn verify_live_tailnet(local: Ipv4Addr, remote: Ipv4Addr) -> Result<(), String> {
+    let snapshot = tailnet_snapshot().await?;
     verify_daemon_snapshot(&snapshot, local, remote)
 }
 
@@ -243,6 +278,18 @@ pub(crate) async fn run_once(args: Vec<String>) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(all(windows, feature = "ux4-mesh-qa"))]
+    #[test]
+    fn windows_tailnet_uses_fixed_program_files_binary() {
+        let command = status_command().unwrap();
+        let executable = std::path::Path::new(command.as_std().get_program());
+        assert!(executable.is_absolute());
+        assert_eq!(
+            executable,
+            std::path::Path::new(r"C:\Program Files\Tailscale\tailscale.exe")
+        );
+    }
+
     fn live_status(local: &str, remote: &str) -> Value {
         serde_json::json!({
             "BackendState":"Running",
@@ -261,24 +308,24 @@ mod tests {
     }
     #[test]
     fn only_distinct_tailnet_ips_and_ephemeral_unprivileged_ports() {
-        assert!(policy("100.85.168.23", "100.117.12.92", 39402).is_ok());
+        assert!(policy("100.64.0.10", "100.64.0.20", 39402).is_ok());
         for (a, b, port) in [
-            ("100.85.168.23", "100.85.168.23", 39402),
-            ("100.85.168.23", "100.117.12.92", 443),
-            ("0.0.0.0", "100.117.12.92", 39402),
-            ("127.0.0.1", "100.117.12.92", 39402),
-            ("192.168.178.97", "100.117.12.92", 39402),
-            ("100.85.168.23", "8.8.8.8", 39402),
-            ("100.85.168.23", "100.128.0.1", 39402),
-            ("100.85.168.23", "100.63.255.255", 39402),
+            ("100.64.0.10", "100.64.0.10", 39402),
+            ("100.64.0.10", "100.64.0.20", 443),
+            ("0.0.0.0", "100.64.0.20", 39402),
+            ("127.0.0.1", "100.64.0.20", 39402),
+            ("192.168.1.10", "100.64.0.20", 39402),
+            ("100.64.0.10", "8.8.8.8", 39402),
+            ("100.64.0.10", "100.128.0.1", 39402),
+            ("100.64.0.10", "100.63.255.255", 39402),
         ] {
             assert!(policy(a, b, port).is_err(), "{a}:{b}:{port}");
         }
     }
     #[test]
     fn daemon_snapshot_requires_live_self_exact_online_peer_and_same_user() {
-        let (local, remote) = policy("100.85.168.23", "100.117.12.92", 39402).unwrap();
-        let mut status = live_status("100.85.168.23", "100.117.12.92");
+        let (local, remote) = policy("100.64.0.10", "100.64.0.20", 39402).unwrap();
+        let mut status = live_status("100.64.0.10", "100.64.0.20");
         assert!(verify_daemon_snapshot(&status, local, remote).is_ok());
         status["Peer"]["peer-id"]["Online"] = serde_json::json!(false);
         assert!(verify_daemon_snapshot(&status, local, remote).is_err());
@@ -286,16 +333,16 @@ mod tests {
         status["Peer"]["peer-id"]["UserID"] = serde_json::json!(11);
         assert!(verify_daemon_snapshot(&status, local, remote).is_err());
         status["Peer"]["peer-id"]["UserID"] = serde_json::json!(77);
-        status["Self"]["TailscaleIPs"] = serde_json::json!(["100.85.168.24"]);
+        status["Self"]["TailscaleIPs"] = serde_json::json!(["100.64.0.11"]);
         assert!(verify_daemon_snapshot(&status, local, remote).is_err());
-        status["Self"]["TailscaleIPs"] = serde_json::json!(["100.85.168.23"]);
-        status["Peer"]["peer-id"]["TailscaleIPs"] = serde_json::json!(["100.117.12.93"]);
+        status["Self"]["TailscaleIPs"] = serde_json::json!(["100.64.0.10"]);
+        status["Peer"]["peer-id"]["TailscaleIPs"] = serde_json::json!(["100.64.0.21"]);
         assert!(verify_daemon_snapshot(&status, local, remote).is_err());
     }
     #[test]
     fn duplicate_peer_ip_spoof_expired_or_disabled_tailnet_fail_closed() {
-        let (local, remote) = policy("100.85.168.23", "100.117.12.92", 39402).unwrap();
-        let mut status = live_status("100.85.168.23", "100.117.12.92");
+        let (local, remote) = policy("100.64.0.10", "100.64.0.20", 39402).unwrap();
+        let mut status = live_status("100.64.0.10", "100.64.0.20");
         status["Peer"]["duplicate"] = status["Peer"]["peer-id"].clone();
         assert!(verify_daemon_snapshot(&status, local, remote).is_err());
         status["Peer"].as_object_mut().unwrap().remove("duplicate");

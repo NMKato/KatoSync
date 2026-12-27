@@ -289,7 +289,7 @@ fn verified_projector_file(app: &AppHandle, model: &ModelManifest) -> Result<Opt
     }
     let mut digest = Sha256::new();
     let mut file = File::open(&path)?;
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
@@ -748,6 +748,18 @@ pub(crate) async fn grounded_chat_with_project_image(
     .await
 }
 
+// CPU prompt ingestion exceeded 30 seconds for a small verified context on Windows.
+// Limit the inference call separately from the short local connection and readiness checks.
+fn local_inference_timeout(windows_cpu: bool, with_image: bool) -> Duration {
+    Duration::from_secs(if windows_cpu {
+        180
+    } else if with_image {
+        90
+    } else {
+        30
+    })
+}
+
 async fn grounded_chat_with_scope(
     context: &str,
     question: &str,
@@ -770,11 +782,12 @@ async fn grounded_chat_with_scope(
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(if image_data_url.is_some() {
-            90
-        } else {
-            30
-        }))
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(local_inference_timeout(
+            cfg!(windows),
+            image_data_url.is_some(),
+        ))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     // Human-readable model contract. The local E4B is not required to produce
@@ -1369,6 +1382,14 @@ pub async fn remove(app: &AppHandle) -> Result<LocalBrainStatus> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn local_inference_budget_accounts_for_windows_cpu_without_unbounded_waits() {
+        assert_eq!(local_inference_timeout(true, false).as_secs(), 180);
+        assert_eq!(local_inference_timeout(true, true).as_secs(), 180);
+        assert_eq!(local_inference_timeout(false, false).as_secs(), 30);
+        assert_eq!(local_inference_timeout(false, true).as_secs(), 90);
+    }
 
     #[cfg(all(target_os = "macos", feature = "stage4j-qa"))]
     #[test]

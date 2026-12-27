@@ -7,7 +7,7 @@ import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 
 const publicMeta=JSON.parse(readFileSync(
-  new URL("../docs/katosync-qa-issuer-public-key-v1.json",import.meta.url),"utf8"));
+  new URL("./fixtures/katosync-qa-issuer-public-key-v1.json",import.meta.url),"utf8"));
 const rust=readFileSync(new URL(
   "../src-tauri/src/memory_fabric/acceptance_ledger/owner_authority.rs",import.meta.url),"utf8");
 const nativeChecks=readFileSync(new URL(

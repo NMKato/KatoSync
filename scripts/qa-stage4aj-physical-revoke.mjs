@@ -86,7 +86,9 @@ export function persistRevocation(dir, notice) {
     fs.fsyncSync(fd);
   }finally{fs.closeSync(fd);}
   try{
-    const d=fs.openSync(dir,"r");try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
+    // On Windows FlushFileBuffers requires a handle with GENERIC_WRITE.
+    const d=fs.openSync(dir,process.platform==="win32"?fs.constants.O_WRONLY:"r");
+    try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
   }catch{deny("DIR_SYNC");}
   return "revoked_persisted";
 }
@@ -155,7 +157,9 @@ function serve(dir,manifest){
   });
 }
 function receive(dir,manifest,host,port){
-  const opts={host,port:Number(port),servername:"Mac.fritz.box",
+  const servername=process.env.STAGE4AJ_SERVERNAME;
+  if(!servername) deny("SERVERNAME_MISSING");
+  const opts={host,port:Number(port),servername,
     key:read(dir,"client.key"),cert:read(dir,"client.crt"),
     ca:read(dir,"ca.crt"),rejectUnauthorized:true,
     minVersion:"TLSv1.3",maxVersion:"TLSv1.3"};

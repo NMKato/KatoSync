@@ -130,6 +130,17 @@ export function providerDisplayState(
   }
 }
 
+/** Both views must allow an explicit recheck after installing the CLI, without starting login. */
+export function cloudProviderAction(
+  status: ProviderStatus | null | undefined,
+  display: ProviderDisplayState | null
+): "connect" | "test" | null {
+  if (!status || !display || display === "connecting") return null;
+  if (status.provider !== "codex" && status.provider !== "claude") return null;
+  if (!status.installed) return "test";
+  return display === "connect" || display === "reauth" || display === "disabled" ? "connect" : "test";
+}
+
 export function displayTone(state: ProviderDisplayState): "ok" | "warn" | "danger" | "neutral" {
   if (state === "connected") return "ok";
   if (state === "quota" || state === "testRequired" || state === "connecting") return "warn";

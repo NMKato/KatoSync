@@ -5,6 +5,7 @@ import {
   AGENT_LANE_ORDER,
   PROVIDER_RECHECK_INTERVAL_MS,
   buildSanitizedProviderDiagnostics,
+  cloudProviderAction,
   isIntelligentLane,
   mergeCheapProviderHealth,
   nextLaneAfterFailure,
@@ -43,6 +44,24 @@ function status(provider: ProviderId, patch: Partial<ProviderStatus> = {}): Prov
     ...patch
   };
 }
+
+test("cloud controls recheck a missing CLI and require an explicit login once detected", () => {
+  const action = (s: ProviderStatus, connecting = false) =>
+    cloudProviderAction(s, providerDisplayState(s, s.provider, connecting));
+  assert.equal(cloudProviderAction(undefined, "connect"), null);
+  for (const id of ["codex", "claude"] as const) {
+    const missing = status(id, { installed: false, state: "unknown", reason: "not_installed", authenticated: false, available: false });
+    const signedOut = status(id, { state: "auth_unavailable", authenticated: false, available: false });
+    assert.equal(action(missing), "test");
+    assert.equal(action(signedOut), "connect");
+    assert.equal(action(signedOut, true), null);
+    assert.equal(action(status(id, { enabled: false })), "connect");
+    assert.equal(action(status(id, { state: "auth_unavailable", available: false })), "connect");
+    assert.equal(action(status(id)), "test");
+  }
+  assert.equal(action(status("local")), null);
+  assert.equal(action(status("local_control")), null);
+});
 
 test("normal job failures never qualify for provider hopping", () => {
   assert.equal(failoverAllowedForState("job_failed"), false);

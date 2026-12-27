@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 target/
 # Gebuendelte Tool-Binaries (poppler/typst, mehrere MB) — werden beim Build via scripts/bundle-poppler.sh erzeugt
@@ -25,17 +25,10 @@ Screenshots/
 # Oeffentlich bleiben nur README.md, docs/ARCHITECTURE.md und docs/images/.
 /MEMORY.md
 /PROJECT_STATUS_FLOW.md
-/docs/KATOSYNC_2_0_ACTION_HUB_PLAN.md
-/docs/KATOSYNC_ERKLAERVIDEO_NOTEBOOKLM.md
-/docs/KATOSYNC_PRESENTATION.md
-/docs/KATOSYNC_PRAESENTATION_PROBLEM.md
-/docs/KATOSYNC_PROMO_VIDEO_PROMPTS.md
-/docs/MISTRAL_API_NOTES.md
-/docs/MISTRAL_WORK_SCHEDULER.md
-/docs/RELEASE_OWNER_RUNBOOK.md
-/docs/release-env.example.sh
-
-docs/KATOSYNC_3_0_ARCHITECTURE.md
+/PROJECT_HANDOFF*.md
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/images/
 
 # Modellgewichte werden nie eingecheckt (Verteilung ueber den R2-Modellkanal)
 *.gguf

@@ -2,10 +2,12 @@
 // Reserves signed read-only task IDs; does not authorize or execute commands.
 use super::{Candidate, SignedTask};
 use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
+use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -54,6 +56,8 @@ impl Journal {
         }
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
+        #[cfg(windows)]
+        crate::mesh_durable_lease_qa::windows_marker::write_through(&mut opts);
         #[cfg(unix)]
         opts.mode(0o600);
         let mut f = opts.open(path).map_err(|e| {
@@ -67,9 +71,11 @@ impl Journal {
         f.write_all(data)
             .and_then(|_| f.sync_all())
             .map_err(|_| Denial::Storage)?;
+        #[cfg(not(windows))]
         File::open(&self.root)
             .and_then(|d| d.sync_all())
-            .map_err(|_| Denial::Storage)
+            .map_err(|_| Denial::Storage)?;
+        Ok(())
     }
     /// Store a terminal record only after both reserved markers exist.
     /// The parent MUST verify the receipt signature first. This routine is

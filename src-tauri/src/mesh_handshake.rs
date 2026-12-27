@@ -60,7 +60,7 @@ struct Pending {
 
 fn pending_entry(uid: &str, kind: &str) -> Result<Entry, String> {
     let id = uuid::Uuid::parse_str(uid).map_err(|_| "Benutzerkonto nicht verifiziert.")?;
-    Entry::new(crate::KEYCHAIN_SERVICE, &format!("{kind}:{id}"))
+    crate::device_entry(crate::KEYCHAIN_SERVICE, &format!("{kind}:{id}"))
         .map_err(|_| "Schlüsselbund nicht verfügbar.".to_string())
 }
 fn digest(value: &[u8]) -> String {

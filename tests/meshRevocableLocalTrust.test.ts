@@ -20,7 +20,13 @@ test("explicit approval uses verified issuer and typed fresh safety code",()=>{
  assert.match(hs,/pending_consume/);
 });
 test("keychain storage is scoped per account and transport/dispatch stays disabled",()=>{
- assert.match(rust,/Entry::new\(crate::KEYCHAIN_SERVICE,/);
+ assert.match(rust,/crate::device_entry\(crate::KEYCHAIN_SERVICE, &format!\("\{prefix\}:\{uid\}"\)\)/);
+ assert.match(lib,/Entry::new\(service, account\)/);
+ assert.match(lib,/use windows_qa_store::entry as device_entry/);
+ const windows=read("../src-tauri/src/windows_qa_store.rs");
+ assert.match(windows,/\("persistence", "Local"\)/);
+ assert.match(windows,/self\.check_local\(\)\?;/);
+ assert.match(windows,/KatoSync\.UX4\.local\.v1:\{service\}:\{user\}/);
  assert.match(rust,/uuid::Uuid::parse_str\(uid\)/);
  assert.match(rust,/approval_only: true/);
  assert.match(rust,/transport_ready: false/);

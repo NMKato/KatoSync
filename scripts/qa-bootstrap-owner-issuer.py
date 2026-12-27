@@ -108,7 +108,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--public-output",
         type=Path,
-        default=Path("docs/katosync-qa-issuer-public-key-v1.json"),
+        default=Path("tests/fixtures/katosync-qa-issuer-public-key-v1.json"),
     )
     args = parser.parse_args()
     try:

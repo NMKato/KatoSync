@@ -247,7 +247,7 @@ fn live_state_for(store: &MemoryStore, project_id: &str, root: &str) -> Result<L
     Ok(probe_live_state(&collected, &paths))
 }
 
-// ===== Tauri-Commands (noch nicht in der UI verdrahtet; siehe docs/MEMORY_FABRIC.md) =====
+// ===== Tauri-Commands (noch nicht in der UI verdrahtet) =====
 
 /// Read-only Zaehler-Uebersicht fuer die Vision-Ansicht; legt keinen Store an, liefert keine Inhalte.
 #[tauri::command]

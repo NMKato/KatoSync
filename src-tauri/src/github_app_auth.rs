@@ -21,13 +21,27 @@ const CLIENT_ID: Option<&str> = match option_env!("KATOSYNC_GITHUB_APP_CLIENT_ID
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync";
 #[cfg(all(feature = "github-login-qa", not(feature = "katoos-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.github.login.qa";
-#[cfg(all(feature = "katoos-auth-qa", not(feature = "stage3x-qa")))]
+#[cfg(feature = "ux4-auth-qa")]
+const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.ux4.qa";
+#[cfg(all(
+    feature = "katoos-auth-qa",
+    not(feature = "stage3x-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.auth.qa";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa")))]
+#[cfg(all(
+    feature = "stage3x-qa",
+    not(feature = "stage35-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage3x.qa";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa")))]
+#[cfg(all(
+    feature = "stage35-qa",
+    not(feature = "stage4j-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage35.qa";
-#[cfg(feature = "stage4j-qa")]
+#[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage4j.qa";
 const ACCOUNT_PREFIX: &str = "github-app-user-device-v2:";
 static ACTIVE_USER: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -146,12 +160,45 @@ pub(crate) async fn verified_katosync_user() -> Result<String, String> {
         .map_err(AuthorityCheckError::into_message)
 }
 
+fn remember_verified_identity(
+    uid: String,
+    identity: &Mutex<Option<String>>,
+    publication: &Mutex<()>,
+    is_current: impl FnOnce() -> bool,
+) -> Result<String, AuthorityCheckError> {
+    let _publication = publication
+        .lock()
+        .map_err(|_| AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar."))?;
+    let mut slot = identity
+        .lock()
+        .map_err(|_| AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar."))?;
+    // Check under the same lock used to clear the identity at an account
+    // transition. A delayed issuer result must never restore a cleared owner.
+    if !is_current() || slot.as_deref().is_some_and(|previous| previous != uid) {
+        return Err(AuthorityCheckError::denied(
+            "KatoSync-Konto während der Prüfung gewechselt.",
+        ));
+    }
+    *slot = Some(uid.clone());
+    Ok(uid)
+}
+
 pub(crate) async fn verified_katosync_user_classified() -> Result<String, AuthorityCheckError> {
+    let generation = crate::native_owner_session_generation();
     // Zeroize on every return path, including network failure and a refused
     // issuer identity. No secret is exposed to frontend diagnostics.
     let mut token = zeroize::Zeroizing::new(crate::ensure_supabase_access_token().await.map_err(
         |error| AuthorityCheckError::from_session(&error, "Bitte zuerst bei KatoSync anmelden."),
     )?);
+    let is_current = || {
+        generation == crate::native_owner_session_generation()
+            && !crate::SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    };
+    if !is_current() {
+        return Err(AuthorityCheckError::denied(
+            "KatoSync-Konto während der Prüfung gewechselt.",
+        ));
+    }
     let mut response = Some(fetch_katosync_identity(token.as_str()).await?);
     let status = response.as_ref().expect("issuer result").status();
 
@@ -168,13 +215,18 @@ pub(crate) async fn verified_katosync_user_classified() -> Result<String, Author
     if needs_refresh {
         // One retry only; serialized with QA login/rotation in lib.rs.
         // A parallel caller may already have replaced this rejected token.
-        let replacement = crate::replace_rejected_supabase_access_token(token.as_str())
+        let replacement = crate::replace_rejected_supabase_access_token(token.as_str(), generation)
             .await
             .map_err(|error| {
                 AuthorityCheckError::from_session(&error, "Bitte KatoSync-Sitzung erneuern.")
             })?;
         token.zeroize();
         *token = replacement;
+        if !is_current() {
+            return Err(AuthorityCheckError::denied(
+                "KatoSync-Konto während der Prüfung gewechselt.",
+            ));
+        }
         response = Some(fetch_katosync_identity(token.as_str()).await?);
     }
     let response =
@@ -191,22 +243,112 @@ pub(crate) async fn verified_katosync_user_classified() -> Result<String, Author
     let uid = uuid::Uuid::parse_str(&identity.id)
         .map_err(|_| AuthorityCheckError::denied("KatoSync-Benutzerkennung ungültig."))?
         .to_string();
-    // Fail closed when the issuer changes under an already verified desktop
-    // session. A parallel reauth must not silently rebind GitHub/Mesh trust.
-    if let Ok(mut x) = active_user().lock() {
-        if x.as_deref().is_some_and(|previous| previous != uid) {
-            return Err(AuthorityCheckError::denied(
-                "KatoSync-Konto während der Prüfung gewechselt.",
-            ));
-        }
-        *x = Some(uid.clone());
-    } else {
-        return Err(AuthorityCheckError::denied(
-            "KatoSync-Sitzung nicht überprüfbar.",
-        ));
-    }
-    Ok(uid)
+    // Bind this issuer result to the session that started the request.
+    // Logout/account switch clears ACTIVE_USER; late HTTP success cannot refill it.
+    remember_verified_identity(
+        uid,
+        active_user(),
+        crate::native_owner_publication_lock(),
+        is_current,
+    )
 }
+
+#[cfg(test)]
+mod verified_identity_generation_tests {
+    use super::{remember_verified_identity, AuthorityCheckError};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, TryLockError,
+    };
+
+    async fn delayed_identity(logout: bool) {
+        let identity = Arc::new(Mutex::new(Some("old-owner".to_string())));
+        let publication = Arc::new(Mutex::new(()));
+        let generation = Arc::new(AtomicU64::new(7));
+        let logged_out = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let slot = identity.clone();
+        let request_publication = publication.clone();
+        let current_generation = generation.clone();
+        let current_logout = logged_out.clone();
+        let request = tokio::spawn(async move {
+            let expected = current_generation.load(Ordering::Acquire);
+            ready_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            remember_verified_identity("old-owner".into(), &slot, &request_publication, || {
+                expected == current_generation.load(Ordering::Acquire)
+                    && !current_logout.load(Ordering::Acquire)
+            })
+        });
+        ready_rx.await.unwrap();
+        {
+            let _publication = publication.lock().unwrap();
+            generation.fetch_add(1, Ordering::AcqRel);
+            logged_out.store(logout, Ordering::Release);
+        }
+        *identity.lock().unwrap() = if logout {
+            None
+        } else {
+            Some("new-owner".into())
+        };
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            request.await.unwrap(),
+            Err(AuthorityCheckError::Denied(_))
+        ));
+        assert_eq!(
+            identity.lock().unwrap().as_deref(),
+            if logout { None } else { Some("new-owner") }
+        );
+    }
+
+    #[tokio::test]
+    async fn late_issuer_result_cannot_restore_logged_out_identity() {
+        delayed_identity(true).await;
+    }
+
+    #[tokio::test]
+    async fn late_issuer_result_cannot_poison_a_new_account() {
+        delayed_identity(false).await;
+    }
+
+    #[test]
+    fn current_issuer_result_preserves_account_continuity() {
+        let identity = Mutex::new(None);
+        let publication = Mutex::new(());
+        assert_eq!(
+            remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(),
+            "owner"
+        );
+        assert!(
+            remember_verified_identity("other-owner".into(), &identity, &publication, || true)
+                .is_err()
+        );
+        assert_eq!(identity.lock().unwrap().as_deref(), Some("owner"));
+    }
+
+    #[test]
+    fn generation_is_checked_while_the_identity_slot_is_locked() {
+        let identity = Mutex::new(None);
+        let publication = Mutex::new(());
+        let result = remember_verified_identity("owner".into(), &identity, &publication, || {
+            assert!(matches!(
+                publication.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+            assert!(matches!(identity.try_lock(), Err(TryLockError::WouldBlock)));
+            false
+        });
+        assert!(result.is_err());
+        assert!(identity.lock().unwrap().is_none());
+    }
+}
+
 #[cfg(test)]
 mod authority_failure_classification_tests {
     use super::AuthorityCheckError;
@@ -407,7 +549,7 @@ fn client_id() -> Option<&'static str> {
 fn entry(uid: &str) -> Result<Entry, String> {
     let uid =
         uuid::Uuid::parse_str(uid).map_err(|_| "KatoSync-Benutzerkennung ungültig.".to_string())?;
-    Entry::new(KEYCHAIN_SERVICE, &format!("{ACCOUNT_PREFIX}{uid}"))
+    crate::device_entry(KEYCHAIN_SERVICE, &format!("{ACCOUNT_PREFIX}{uid}"))
         .map_err(|_| "Betriebssystem-Schlüsselbund nicht verfügbar.".into())
 }
 fn now_secs() -> u64 {
