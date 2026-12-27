@@ -63,3 +63,54 @@ test("release accepts pinned Mach-O resource fixture only with explicit executab
  try{assert.deepEqual(await verifyReleaseResources(f.root,"darwin-arm64"),{target:"darwin-arm64",verified:3});}
  finally{rmSync(f.root,{recursive:true,force:true});}
 });
+
+function pinnedLibrary(f:ReturnType<typeof fixture>){
+ const name="libpoppler.synthetic.dylib";
+ const data=Buffer.from("cffaedfe010203","hex");
+ const path=join(f.resource,"poppler","libs",name);
+ mkdirSync(dirname(path),{recursive:true});
+ writeFileSync(path,data,{mode:0o644});
+ Object.assign(f.lock,{popplerDylibs:{[name]:createHash("sha256").update(data).digest("hex")}});
+ f.save();
+ return {name,path};
+}
+test("release verifies declared dynamic dependencies in addition to executables",async()=>{
+ const f=fixture("darwin-arm64");
+ try{
+  pinnedLibrary(f);
+  assert.deepEqual(await verifyReleaseResources(f.root,"darwin-arm64"),
+   {target:"darwin-arm64",verified:3,verifiedLibraries:1});
+ }finally{rmSync(f.root,{recursive:true,force:true});}
+});
+test("release refuses a package with a missing locked dynamic dependency",async()=>{
+ const f=fixture("darwin-arm64");
+ try{
+  const {path}=pinnedLibrary(f);rmSync(path);
+  await assert.rejects(verifyReleaseResources(f.root,"darwin-arm64"),/RELEASE_LOCKED_DYLIB_MISSING/);
+ }finally{rmSync(f.root,{recursive:true,force:true});}
+});
+test("release rejects corrupt or non-Mach-O locked dynamic dependencies",async()=>{
+ const f=fixture("darwin-arm64");
+ try{
+  const {name,path}=pinnedLibrary(f);
+  writeFileSync(path,Buffer.from("cffaedfe090807","hex"));
+  await assert.rejects(verifyReleaseResources(f.root,"darwin-arm64"),/RELEASE_SHA256_MISMATCH/);
+  const bytes=Buffer.from("not-a-library");writeFileSync(path,bytes);
+  Object.assign(f.lock,{popplerDylibs:{[name]:createHash("sha256").update(bytes).digest("hex")}});
+  f.save();
+  await assert.rejects(verifyReleaseResources(f.root,"darwin-arm64"),/RELEASE_NOT_MACHO/);
+ }finally{rmSync(f.root,{recursive:true,force:true});}
+});
+test("release rejects malformed dependency maps and nonlocal dependency names",async()=>{
+ const f=fixture("darwin-arm64");
+ try{
+  for(const value of [null,[],{}]){
+   Object.assign(f.lock,{popplerDylibs:value});f.save();
+   await assert.rejects(verifyReleaseResources(f.root,"darwin-arm64"),/RELEASE_DYLIB_LOCK_INVALID/);
+  }
+  for(const name of ["../outside.dylib","/outside.dylib",".hidden.dylib","nested/lib.dylib"]){
+   Object.assign(f.lock,{popplerDylibs:{[name]:"f".repeat(64)}});f.save();
+   await assert.rejects(verifyReleaseResources(f.root,"darwin-arm64"),/RELEASE_DYLIB_NAME_INVALID/);
+  }
+ }finally{rmSync(f.root,{recursive:true,force:true});}
+});

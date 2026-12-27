@@ -1,0 +1,10 @@
+/* Created by NMKato Solutions */
+.account-session-recovery { padding: 12px 18px; margin: 0 0 16px; }
+.account-session-recovery > summary { min-height: 44px; display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 650; }
+.account-session-recovery > div { padding: 0 0 6px; }
+.account-session-recovery form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.account-session-recovery label { display: grid; gap: 6px; min-width: 0; }
+.account-session-recovery input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; }
+.account-session-recovery button { min-height: 44px; }
+.account-session-hint { font-size: .88rem; line-height: 1.5; }
+@media (max-width: 720px) { .account-session-recovery form { grid-template-columns: minmax(0, 1fr); } }

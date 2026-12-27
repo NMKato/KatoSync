@@ -5,6 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 
+// On Windows only the node:test harness supplies locally allocated, ACL-
+// verified journals. A caller-provided temporary path alone never suffices.
+const windows=process.platform==="win32";
+const acl=windows&&process.env.NODE_TEST_CONTEXT
+  ?await import("../tests/fixtures/stage4al-windows-acl.mjs"):null;
+function requireWindowsAcl(dir,marker=false){
+  try{acl.assertWindowsPrivate(dir,marker);}catch{deny("UNSAFE_ACL");}
+}
+
 export const NOTICE_TYP="katosync-rc66l-qa-mesh-device-revoke+jws";
 export const DEVICE_TYP="katosync-rc66l-qa-device-persisted+jws";
 export const DEVICE_KIND="RC66L_QA_DEVICE_PERSISTENCE_RECEIPT";
@@ -98,10 +107,11 @@ function requireManifest(expected,notice,now){
 }
 function canonicalPrivateRoot(dir){
   const link=fs.lstatSync(dir);
-  if(!link.isDirectory()||link.isSymbolicLink()||(link.mode&0o077)!==0)
+  if(!link.isDirectory()||link.isSymbolicLink()||(!windows&&(link.mode&0o077)!==0))
     deny("UNSAFE_ROOT");
   const real=fs.realpathSync(dir);
-  if(!real.startsWith("/private/tmp/katosync-stage4al-")&&
+  if(windows)requireWindowsAcl(real);
+  else if(!real.startsWith("/private/tmp/katosync-stage4al-")&&
      !real.startsWith("/tmp/katosync-stage4al-"))deny("FIXTURE_ONLY");
   return real;
 }
@@ -118,7 +128,9 @@ function persistOrReconfirm(dir,seq,noticeHash){
     let st;
     try{st=fs.lstatSync(filename);}
     catch{deny("MARKER_IO");}
-    if(!st.isFile()||st.isSymbolicLink()||(st.mode&0o077)!==0||
+    if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1)deny("UNSAFE_MARKER");
+    if(windows)requireWindowsAcl(dir,true);
+    if((!windows&&(st.mode&0o077)!==0)||
        st.size!==Buffer.byteLength(bytes)||
        fs.readFileSync(filename,"utf8")!==bytes)deny("CORRUPT_OR_NEW_SEQUENCE");
     return "already_persisted";
@@ -129,8 +141,11 @@ function persistOrReconfirm(dir,seq,noticeHash){
   }catch{deny("FSYNC_FAILED");}
   finally{fs.closeSync(fd);}
   try{
-    const d=fs.openSync(dir,"r");try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
+    // On Windows FlushFileBuffers requires a handle with GENERIC_WRITE.
+    const d=fs.openSync(dir,process.platform==="win32"?fs.constants.O_WRONLY:"r");
+    try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
   }catch{deny("DIR_SYNC_FAILED");}
+  if(windows)requireWindowsAcl(dir,true);
   return "persisted";
 }
 export function startupQaState(dir){

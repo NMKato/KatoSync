@@ -5,10 +5,12 @@ use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use serde_json::{json, Value};
+#[cfg(not(windows))]
+use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -243,6 +245,8 @@ fn persist_revoke(dir: &Path, seq: u64, digest: &str) -> Result<(), String> {
     let data = format!("KatoSync-Stage4AM-native-RC66L-revoked-v1\n{seq}\n{digest}\n");
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(windows)]
+    crate::mesh_durable_lease_qa::windows_marker::write_through(&mut options);
     #[cfg(unix)]
     options.mode(0o600);
     let mut f = match options.open(&mark) {
@@ -265,6 +269,7 @@ fn persist_revoke(dir: &Path, seq: u64, digest: &str) -> Result<(), String> {
     };
     f.write_all(data.as_bytes()).map_err(|_| denied())?;
     f.sync_all().map_err(|_| denied())?;
+    #[cfg(not(windows))]
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|_| denied())?;

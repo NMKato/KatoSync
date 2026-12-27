@@ -1,7 +1,7 @@
 // Created by NMKato Solutions
 // Context Capsule: kompakte, providerneutrale Projektzusammenfassung (RACK-Stil) aus dem READ-ONLY-Scan.
 // Rein und deterministisch, mit festen Obergrenzen. Enthaelt nie Secrets, absolute Pfade oder Rohinhalte
-// ganzer Dokumente – nur kurze, geschwaerzte Auszuege. Ersetzt den Context Pack nicht (siehe docs/PROJECT_REGISTRY.md).
+// ganzer Dokumente – nur kurze, geschwaerzte Auszuege. Ersetzt den Context Pack nicht.
 import type { ContextCapsule, DocFact, MismatchResolution, ProjectProbe, ProjectVerification } from "../types";
 import { redactSecrets } from "./projectExclusions.ts";
 import { collectClaims, parseStatusClaims } from "./projectVerification.ts";

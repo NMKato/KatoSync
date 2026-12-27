@@ -5,10 +5,15 @@ const native=readFileSync(new URL("../src-tauri/src/lib.rs",import.meta.url),"ut
  .replaceAll(String.fromCharCode(13),"");
 
 test("macOS Terminal resume has safe non-macOS fallback",()=>{
- const macos=native.indexOf('#[cfg(target_os = "macos")]');
- const stub=native.indexOf('#[cfg(not(target_os = "macos"))]');
- assert.ok(macos>0&&stub>macos);
- assert.match(native.slice(macos,stub),/fn resume_runner_session/);
- assert.match(native.slice(stub),/fn resume_runner_session/);
- assert.match(native.slice(stub),/RESUME_UNSUPPORTED_PLATFORM/);
+ // Match the cfg attached to each command. Browser launch and window handling
+ // have unrelated platform guards earlier in the file.
+ const implementations=[...native.matchAll(/^#\[cfg\(([^\n]+)\)\]\n(?:\/\/\/[^\n]*\n)*#\[tauri::command\]\nfn resume_runner_session\([\s\S]*?^}/gm)];
+ assert.equal(implementations.length,2);
+ const mac=implementations.find(([,cfg])=>cfg==='target_os = "macos"');
+ const fallback=implementations.find(([,cfg])=>cfg==='not(target_os = "macos")');
+ assert.ok(mac);
+ assert.ok(fallback);
+ assert.doesNotMatch(mac[0],/RESUME_UNSUPPORTED_PLATFORM/);
+ assert.match(fallback[0],/Err\("RESUME_UNSUPPORTED_PLATFORM"\.to_string\(\)\)/);
+ assert.doesNotMatch(fallback[0],/Command::new|\.spawn\(/);
 });

@@ -238,6 +238,8 @@ pub(crate) async fn mesh_private_lan_connect_once_qa(
 
 /// Stage4Y read-only admission diagnosis. Uses exactly the same build, runtime
 /// owner opt-in and single-operation gate as the existing one-shot TLS probe.
+// Keep this function behind the same compile-time gate as its caller and diagnostic adapter.
+#[cfg(feature = "stage4j-qa")]
 pub(crate) async fn run_cli_admission_diagnostic_once(args: Vec<String>) -> Result<(), String> {
     gate()?;
     let _permit = SingleQaPermit::acquire()?;
@@ -307,14 +309,14 @@ mod tests {
     }
     #[test]
     fn rejects_external_loopback_multicast_cross_subnet_and_privileged_ports() {
-        assert!(lan_addr("192.168.178.97", "192.168.178.162", 39402).is_ok());
+        assert!(lan_addr("192.168.1.10", "192.168.1.20", 39402).is_ok());
         for (a, b, port) in [
-            ("192.168.178.97", "8.8.8.8", 39402),
-            ("127.0.0.1", "192.168.178.162", 39402),
-            ("0.0.0.0", "192.168.178.162", 39402),
-            ("192.168.178.97", "192.168.177.162", 39402),
-            ("192.168.178.97", "192.168.178.97", 39402),
-            ("192.168.178.97", "192.168.178.162", 443),
+            ("192.168.1.10", "8.8.8.8", 39402),
+            ("127.0.0.1", "192.168.1.20", 39402),
+            ("0.0.0.0", "192.168.1.20", 39402),
+            ("192.168.1.10", "192.168.2.20", 39402),
+            ("192.168.1.10", "192.168.1.10", 39402),
+            ("192.168.1.10", "192.168.1.20", 443),
         ] {
             assert!(lan_addr(a, b, port).is_err());
         }

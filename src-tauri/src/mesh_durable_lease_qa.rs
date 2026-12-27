@@ -8,6 +8,9 @@
 //! OPEN, pinned mutual-TLS stream before it can mint ValidatedOpenTlsSocket.
 //! None of those constructors or a production caller exists in Stage4AB.1.
 
+#[cfg(windows)]
+mod windows_marker;
+
 #[allow(dead_code)]
 mod inchannel_qa;
 // Stage4AC: private signed read-only admission candidate, NOT an executor.

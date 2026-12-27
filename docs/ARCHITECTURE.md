@@ -29,7 +29,6 @@ Status-, Roadmap- und Memory-Quellen. Der Rust-Core bleibt dafür die einzige Bu
 
 - kanonisches JSON: `CURRENT_CONTEXT_PACK__<device>.json`
 - abgeleitete Obsidian-Markdown-Ansicht: `CURRENT_CONTEXT_PACK__<device>.md`
-- Vertrag und Consumer-/Writeback-Grenzen: [`CONTEXT_PACK.md`](CONTEXT_PACK.md)
 
 Die Dateien werden nicht hochgeladen. Secret-markierte Context-Quellen lassen nur die Pack-Erzeugung
 fail-closed abbrechen (kein Pack, alter Pack entfernt, Sync-Warnung); die bestehende Pipeline läuft weiter.
@@ -177,13 +176,41 @@ Orchestrator-Lease ihn hält und eine intelligente Lane übernehmen kann. Kein a
   Für die Warm-up-Sperre (`work_active`) zählt ein reiner `attached`-Heartbeat ohne Job nicht als
   Arbeit; jeder Claim unter gültiger Lease und jedes noch nicht freigegebene `orchestrator_active`
   bleiben blockierend.
-- `claim --item <id>` setzt einen wartenden Router-Job auf `orchestrator_active`; der
-  Provider-Health-Scheduler nimmt nur `waiting`/`provider_ready` auf → genau ein Writer nach der
-  Übergabe. `claim` verweigert, solange der Scheduler denselben Job bereits wieder aufnimmt.
-  `release --status waiting|completed|failed` (bzw. `--if-expired` für abgelaufene Leases) gibt ihn
-  frei. Bei fremder Rückforderung einer abgelaufenen Lease wird der alte Remote-Owner auf
-  `detached` eingehegt und dessen RDC-Liveness entfernt; es wird kein neuer Heartbeat und keine neue
-  Arbeit erfunden. Auch ein explizites `detach` entfernt die RDC-Liveness.
+- `claim --session <session> --item <id>` setzt einen wartenden Router-Job auf
+  `orchestrator_active` und speichert eine neue zufällige `leaseAttemptId`. Die CLI gibt ein
+  JSON-Receipt mit `itemId`, `sessionId`, `leaseAttemptId` und `leaseExpiresAt` zurück.
+  Der Aufrufer muss dieses Receipt dem konkreten Versuch zuordnen; eine wiederverwendete
+  Session-ID allein genügt nicht mehr. Aktive Einträge werden auch nach Ablauf nicht direkt
+  erneut geclaimt. Ein im Provider-Health-Log als laufend erkannter Resume blockiert den Claim.
+- Normale Freigabe und Abschluss verlangen
+  `release --session <session> --item <id> --attempt <leaseAttemptId> --status waiting|completed|failed`.
+  Queue-Status, Owner, Attempt und eine noch gültige Job-Lease werden gemeinsam geprüft.
+  Ab dem exakten Ablaufzeitpunkt wird der Abschluss abgelehnt. Fehlende/falsche Kennungen,
+  fremde Owner und wiederholte oder verspätete Ergebnisse verändern weder Queue noch
+  Remote-Zustand. Ein Heartbeat verlängert die Job-Lease nicht.
+- Recovery ist ein eigener Pfad:
+  `release --session <supervisor> --item <id> --if-expired --status waiting`.
+  Er verlangt eine nachweislich abgelaufene Job-Lease und erlaubt ausschließlich `waiting`;
+  `completed` und `failed` sind dabei verboten. Owner, Attempt und Ablaufzeit werden entfernt.
+  Ein passender alter Remote-Owner wird auf `detached` gesetzt, auch wenn derselbe Owner den
+  Recovery-Aufruf ausführt. RDC-Liveness wird entfernt; es entsteht kein frischer Heartbeat
+  und kein erfundenes Ergebnis. Auch explizites `detach` entfernt die RDC-Liveness.
+- **Migration:** Bereits aktive Einträge ohne `leaseAttemptId` erhalten keine Kennung
+  nachträglich. Sie können mit dieser CLI nicht abgeschlossen werden. Nach dem dokumentierten
+  Ablauf erfolgt die Rückgabe nach `waiting` über `--if-expired`; erst ein neuer Claim erzeugt
+  einen neuen Versuch. Fehlende/ungültige Ablaufzeiten bleiben gesperrt und verlangen eine
+  gesonderte Operator-Diagnose. Aufrufer müssen Claim-JSON und `--attempt` vor der Umstellung
+  unterstützen; installierte Host-Kopien werden nicht automatisch durch Quellcodeänderungen ersetzt.
+- **Sperrgrenze:** Alle Aktionen dieser CLI teilen die persistente Datei
+  `control/.orchestrator-lease.lock` (POSIX `flock`, Windows Byte-Range-Lock, maximal 5 s Wartezeit).
+  Lesen, Prüfen und Schreiben erfolgen unter derselben kooperativen Sperre. Die Datei darf
+  während des Betriebs nicht gelöscht/ersetzt werden. Einzelne JSON-Dateien werden atomar
+  ersetzt; Queue und Remote-Snapshot bilden keine gemeinsame Crash-Transaktion. Nach einem
+  Abbruch zwischen beiden Writes kann ein aktiver Claim bis zum Ablauf blockieren.
+  Externe Scheduler, App-Aufrufer und Projekt-Writer verwenden diese Sperre nicht automatisch.
+  Der Status `waiting` bestätigt keinen gestoppten Providerprozess; vor einer neuen
+  Schreibübernahme muss dessen Zustand separat geklärt sein. Dies ist ein CLI-Metadatenvertrag,
+  kein vollständiger projektweiter Single-Writer-Nachweis.
 
 ### Provider-Re-Check
 
@@ -233,4 +260,4 @@ Gewichte kommen als versioniertes Paket (`kato-model-package/1`) aus einem R2-fa
 Verteilkanal oder dem gepinnten Upstream. Gewichte werden erst nach exakter Groessen- und
 SHA-256-Pruefung atomar installiert; Update, Pin, Rollback und Entfernen laufen ueber ein Ledger
 ohne URLs oder Tokens. Ein Lizenz-/Redistribution-Gate verhindert, dass ein Paket ohne Freigabe
-oeffentlich wird. Vertrag, R2-Layout und Release-Checkliste: [`MODEL_DISTRIBUTION.md`](MODEL_DISTRIBUTION.md)
+oeffentlich wird.

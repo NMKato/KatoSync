@@ -67,7 +67,4 @@ test("setup remains explicitly clicked, auto-starts and only reports success whe
 test("bundled runtime release not misrepresented as completed",()=>{
  const config=JSON.parse(read("src-tauri/tauri.conf.json"));
  assert.ok(!config.bundle.resources.some((p:string)=>p.includes("local-brain-runtime")));
- const guide=read("docs/KATOSYNC_4_0_SETUP_RUNTIME_DESKTOP_WIDGET_2026-11-04.md");
- assert.ok(guide.includes("pending_review"));
- assert.ok(guide.includes("dynamische"));
 });

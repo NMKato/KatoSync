@@ -251,6 +251,25 @@ test("projection reflects the canonical sources and nothing else", () => {
   assert.ok(edge(graph, `routes_to:${HUB_NODE_ID}->${LOCAL_BRAIN_NODE_ID}`));
 });
 
+test("provider logos identify existing lanes without inventing a live connection", () => {
+  const connected = buildVisionGraph(fullInput({
+    agentSync: agentSync([lane("codex"), lane("claude")])
+  }));
+  assert.equal(connected.nodes.find((node) => node.id === "lane:codex")?.asset, "openai");
+  assert.equal(connected.nodes.find((node) => node.id === "lane:claude")?.asset, "anthropic");
+
+  const disconnected = buildVisionGraph(fullInput({
+    agentSync: agentSync([
+      lane("codex", { connectivity: "disconnected" }),
+      lane("claude", { connectivity: "limited" })
+    ])
+  }));
+  assert.equal(disconnected.nodes.find((node) => node.id === "lane:codex")?.asset, "openai");
+  assert.equal(disconnected.nodes.find((node) => node.id === "lane:claude")?.asset, "anthropic");
+  assert.ok(disconnected.nodes.find((node) => node.id === "lane:codex")?.activity !== "active");
+  assert.ok(disconnected.nodes.find((node) => node.id === "lane:claude")?.activity !== "active");
+});
+
 test("unavailable sources are omitted, never invented", () => {
   const graph = buildVisionGraph(
     fullInput({

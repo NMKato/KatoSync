@@ -106,6 +106,12 @@ export interface LocalBrainProgress {
   percent: number | null;
 }
 
+/** A full download still needs integrity verification before the artifact is usable. */
+export function isLocalArtifactPendingCheck(progress: LocalBrainProgress | null): boolean {
+  return progress !== null && (progress.phase === "model" || progress.phase === "vision") &&
+    progress.totalBytes !== null && progress.totalBytes > 0 && progress.downloadedBytes === progress.totalBytes;
+}
+
 type ManifestModel = (typeof manifest.models)[number];
 const model = manifest.models.find((entry) => entry.recommended) ?? manifest.models[0];
 

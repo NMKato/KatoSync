@@ -449,7 +449,54 @@ fn validate_executable(provider: ProviderId, candidate: &Path) -> Option<PathBuf
     Some(candidate.to_path_buf())
 }
 
+// The Store app is versioned and may be installed on a different drive. Query
+// the current user's registered, Store-signed package, never scan WindowsApps.
+#[cfg(windows)]
+pub(crate) fn windows_codex_cli() -> Option<PathBuf> {
+    use windows::{
+        core::HSTRING, ApplicationModel::PackageSignatureKind,
+        Management::Deployment::PackageManager,
+    };
+
+    let family = HSTRING::from("OpenAI.Codex_2p2nqsd0c76g0");
+    let packages = PackageManager::new()
+        .ok()?
+        .FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &family)
+        .ok()?;
+    let iter = packages.First().ok()?;
+    while iter.HasCurrent().ok()? {
+        let package = iter.Current().ok()?;
+        if package.SignatureKind().ok() == Some(PackageSignatureKind::Store)
+            && package
+                .Status()
+                .and_then(|s| s.VerifyIsOK())
+                .unwrap_or(false)
+        {
+            if let Ok(root) = package.InstalledPath() {
+                if let Some(cli) = packaged_codex_cli(Path::new(&root.to_os_string())) {
+                    return Some(cli);
+                }
+            }
+        }
+        iter.MoveNext().ok()?;
+    }
+    None
+}
+
+#[cfg(windows)]
+fn packaged_codex_cli(root: &Path) -> Option<PathBuf> {
+    // app/Codex.exe is the desktop GUI. Only the resources binary accepts CLI commands.
+    let cli = root.join("app").join("resources").join("codex.exe");
+    validate_executable(ProviderId::Codex, &cli)
+}
+
 fn resolve_executable(provider: ProviderId) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if provider == ProviderId::Codex {
+        if let Some(cli) = windows_codex_cli() {
+            return Some(cli);
+        }
+    }
     executable_candidates(provider, env::var_os("PATH"))
         .iter()
         .find_map(|path| validate_executable(provider, path))
@@ -1094,8 +1141,9 @@ async fn watch_login_output<R: AsyncRead + Unpin>(
     while let Ok(Some(line)) = lines.next_line().await {
         if !url_sent.load(Ordering::SeqCst) {
             if let Some(url) = official_login_url(provider, &line) {
-                url_sent.store(true, Ordering::SeqCst);
-                on_url(url);
+                if !url_sent.swap(true, Ordering::SeqCst) {
+                    on_url(url);
+                }
             }
         }
         if let Ok(mut tail) = tail.lock() {
@@ -1949,6 +1997,36 @@ mod tests {
         assert!(command_spec(ProviderId::Local, CommandPurpose::WarmUp).is_none());
         assert!(command_spec(ProviderId::Local, CommandPurpose::Login).is_none());
         assert!(command_spec(ProviderId::LocalControl, CommandPurpose::Smoke).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packaged_codex_uses_only_the_bundled_cli() {
+        let root = env::temp_dir().join(format!("katosync-store-{}", uuid::Uuid::new_v4()));
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("resources")).unwrap();
+        std::fs::write(app.join("Codex.exe"), b"gui").unwrap();
+        std::fs::write(app.join("resources/codex.cmd"), b"shim").unwrap();
+        assert_eq!(packaged_codex_cli(&root), None);
+        let cli = app.join("resources/codex.exe");
+        std::fs::write(&cli, b"cli").unwrap();
+        assert_eq!(packaged_codex_cli(&root), Some(cli));
+        assert_eq!(packaged_codex_cli(Path::new(".")), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the Microsoft Store Codex installation"]
+    fn registered_codex_cli_reports_version_without_login() {
+        let cli = windows_codex_cli().expect("registered Codex CLI");
+        assert_eq!(resolve_executable(ProviderId::Codex), Some(cli.clone()));
+        let output = std::process::Command::new(cli)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.starts_with(b"codex-cli "));
     }
 
     #[test]

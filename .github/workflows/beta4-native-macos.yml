@@ -73,6 +73,9 @@ jobs:
       - name: Build actual TypeScript and Vite frontend
         run: npm run build
 
+      - name: Verify account-device onboarding contracts
+        run: node --experimental-strip-types --test tests/accountMeshOnboarding.test.ts
+
       - name: Install the compiler pinned in rust-toolchain.toml
         shell: bash
         run: |
@@ -233,3 +236,58 @@ jobs:
           path: ${{ runner.temp }}/katosync-beta4-${{ env.BETA4_SOURCE_COMMIT }}.tar
           if-no-files-found: error
           retention-days: 1
+
+  published-variant:
+    # The published app is built without any QA feature. Keep that variant
+    # compiling and tested next to the private beta variant above.
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' }}
+    name: Published build variant without QA features
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout the exact source under review
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node for actual frontend assets
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install locked frontend dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build actual TypeScript and Vite frontend
+        run: npm run build
+
+      - name: Install the compiler pinned in rust-toolchain.toml
+        shell: bash
+        run: |
+          beta_rust_toolchain="$(node --input-type=module -e 'import {readFileSync} from "node:fs"; const match = /^channel = "([0-9]+\.[0-9]+\.[0-9]+)"$/m.exec(readFileSync("rust-toolchain.toml","utf8")); if (!match) throw new Error("Expected a pinned repository Rust version"); process.stdout.write(match[1]);')"
+          rustup toolchain install "$beta_rust_toolchain" --profile minimal --component rustfmt --component clippy
+          rustup show active-toolchain
+          cargo --version
+
+      - name: Restore only Cargo build and registry caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ${{ runner.os }}-${{ runner.arch }}-published-${{ hashFiles('rust-toolchain.toml', 'src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-published-
+
+      - name: Compile and run the native library without QA features
+        env:
+          TAURI_CONFIG: '{"build":{"beforeBuildCommand":""},"bundle":{"active":false,"resources":[]}}'
+        run: cargo test --lib --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=2

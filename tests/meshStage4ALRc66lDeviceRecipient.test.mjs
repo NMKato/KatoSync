@@ -49,9 +49,12 @@ function signed(fields=notice,priv=server.privateKey,kid=sid){
   return input+"."+crypto.sign(null,Buffer.from(input),priv).toString("base64url");
 }
 const expectedJws=signed();
-const tmp=()=>{const d=fs.mkdtempSync(path.join("/tmp","katosync-stage4al-"));
+const acl=process.platform==="win32"?await import("./fixtures/stage4al-windows-acl.mjs"):null;
+const tmp=()=>{
+  if(acl)return acl.createWindowsRoot();
+  const d=fs.mkdtempSync(path.join("/tmp","katosync-stage4al-"));
   fs.chmodSync(d,0o700);return d;};
-const rm=d=>fs.rmSync(d,{recursive:true,force:true});
+const rm=d=>{acl?.forgetWindowsRoot(d);fs.rmSync(d,{recursive:true,force:true});};
 const arg=(dir,extra={})=>({
   signedNoticeJws:expectedJws,trustedScope:trust,
   pinnedServerPublicKey:server.publicKey,pinnedServerKid:sid,
@@ -86,7 +89,8 @@ test("pinned Ed25519 JWS on synthetic Mesh channel persists before signed receip
     assert.equal(r.taskId,trust.taskId);
     assert.equal(r.sequence,12);
     const f=path.join(d,"rc66l-device-revoked.lock");
-    assert.equal(fs.statSync(f).mode&0o777,0o600);
+    if(acl)acl.assertWindowsPrivate(d,true);
+    else assert.equal(fs.statSync(f).mode&0o777,0o600);
     assert.equal(startupQaState(d),"REVOKED_OR_POISONED");
   }finally{rm(d);}
 });
@@ -165,7 +169,8 @@ test("torn or symlinked durable markers poison device state",()=>{
 test("world-readable QA journal root is refused; no reauthorization on startup",()=>{
   const d=tmp();
   try{
-    fs.chmodSync(d,0o755);
+    if(acl)acl.exposeEmptyWindowsRoot(d);
+    else fs.chmodSync(d,0o755);
     assert.equal(startupQaState(d),"REVOKED_OR_POISONED");
     denied(()=>receivePinnedRc66lDeviceRevoke(arg(d)));
     assert.equal(fs.existsSync(path.join(d,"rc66l-device-revoked.lock")),false);

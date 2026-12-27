@@ -9,6 +9,10 @@ edition = "2021"
 name = "katosync_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Large model downloads should not spend minutes in unoptimized SHA-256 on CPU-only QA machines.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -26,6 +30,7 @@ ed25519-dalek = { version = "2.2", features = ["pkcs8"] }
 keyring = { version = "3.6", features = ["apple-native"] }
 lopdf = "0.34"
 plist = "1.7"
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"], optional = true }
 rand = "0.8"
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 x509-parser = "0.18.1"
@@ -48,12 +53,20 @@ walkdir = "2.5"
 zeroize = "1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", features = ["ApplicationModel", "Management_Deployment", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Windows QA needs explicit machine-local persistence for per-device identities.
+keyring-core = "=1.1.0"
+windows-native-keyring-store = { version = "=1.1.0", default-features = false }
+
 [features]
 github-login-qa = [] # Isolated local test app; never include in production builds
 katoos-auth-qa = ["github-login-qa", "dep:futures-util", "dep:tokio-tungstenite"] # Canonical KATOOS Auth; RC70 transport QA-only, never auto-started
+ux4-auth-qa = ["katoos-auth-qa"] # QA only: canonical KATOOS issuer with UX4-specific Keychain and data namespaces
+ux4-mesh-qa = ["ux4-auth-qa", "stage4j-qa"] # Explicit UX4 native Mesh pilot: inherit existing Stage4J authority, transport and consent gates
 stage3x-qa = ["katoos-auth-qa"] # Dedicated Stage3X app Keychain/config/logs/LaunchAgent isolation
 stage35-qa = ["stage3x-qa"] # Distinct Stage35 hardware/auto-discovery QA namespace
-stage4j-qa = ["stage35-qa"] # NEW independent Stage4J runtime; never share Stage35 credentials
+stage4j-qa = ["stage35-qa", "dep:qrcode"] # NEW independent Stage4J runtime; never share Stage35 credentials
 mesh-preview-auth-qa = ["github-login-qa"] # Separate QA-only Preview login; requires pinned build config
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

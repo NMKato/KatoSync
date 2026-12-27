@@ -1,4 +1,4 @@
-<!-- KatoSync project overview | 2026-11-18 -->
+<!-- Created by Nikolas Kato on 27.12.2026 -->
 
 <div align="center">
 
@@ -8,15 +8,15 @@
 
 ### Dein Projekt. Deine Agenten. Ein gemeinsamer Arbeitsraum.
 
-**Local-first Project Work Hub & AI Orchestration für macOS und Windows.**  
-Projekte verstehen, Kontext übergeben, Ressourcen überwachen und KI-Arbeit kontrolliert ausführen.
+**Desktop-App für macOS und Windows, die Projekte, KI-Agenten und deine eigenen Rechner zusammenbringt.**  
+Lokal zuerst, mit ausdrücklichen Freigaben.
 
-[![Status: Private Beta Integration](https://img.shields.io/badge/Status-Private%20Beta%20Integration-F97316)](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md)
+[![Status: Beta](https://img.shields.io/badge/Status-Beta-F97316)](https://github.com/NMKato/KatoSync/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-Core-000000?logo=rust)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React%20%2B%20TypeScript-UI-149ECA?logo=react)](https://react.dev/)
 
-**[Desktop-Releases](https://github.com/NMKato/KatoSync/releases) · [Private Beta-Integration](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md) · [4.0-Roadmap](docs/KATOSYNC_4_0_AGENT_BIRTH_RELEASE_ROADMAP_2026-11-04.md) · [Sicherheit](#sicherheit-und-freigaben)**
+**[Downloads](https://github.com/NMKato/KatoSync/releases) · [Architektur](docs/ARCHITECTURE.md) · [Sicherheit](#sicherheit-und-freigaben)**
 
 <sub>Aus einem Mistral-orientierten Schulprojekt wurde eine plattformübergreifende Arbeitsumgebung für Projekte, lokale KI und mehrere Agenten.</sub>
 
@@ -28,145 +28,43 @@ Projekte verstehen, Kontext übergeben, Ressourcen überwachen und KI-Arbeit kon
 
 **KatoSync ist mehr als ein Chatfenster oder ein einzelner Coding-Agent.** Die Plattform soll den gesamten Arbeitszyklus zusammenführen: Projekt anlegen oder importieren, den tatsächlichen Stand ermitteln, Wissen für unterschiedliche Modelle aufbereiten, eine Aufgabe gezielt übergeben, Änderungen prüfen und später geräteübergreifend fortsetzen. Das geplante **SmartMesh** macht mehrere autorisierte Geräte zu einem intelligenten Netzwerk für Projektkontext, lokale KI und verteilte Aufgaben.
 
-**Kato AI** bezeichnet dabei unsere lokale Intelligenzschicht: Modell-Runtime, Ressourcensteuerung, Kontext-/Memory-Anbindung und zukünftiges Tool-Routing. Ein konkretes Foundation-Modell ist austauschbare Laufzeitkomponente, nicht die Identität des Produkts. Mistral bleibt eine mögliche externe Integration und ist nicht länger das Zentrum der Architektur.
+**Kato AI** bezeichnet dabei unsere lokale Intelligenzschicht: Modell-Runtime, Kontext- und Memory-Anbindung und zukünftiges Tool-Routing. Ein konkretes Foundation-Modell ist austauschbare Laufzeitkomponente, nicht die Identität des Produkts. Mistral bleibt eine mögliche externe Integration und ist nicht länger das Zentrum der Architektur.
 
-## Aktueller Stand: private 4.0-Beta-Integration
+## Stand: Dezember 2026
 
-**Stand: 18. November 2026.** Der aktuelle Entwicklungszweig verbindet die
-vorhandene Kontoanmeldung, Geräteregistrierung und sichere Kopplung mit einem
-dauerhaft gestarteten nativen Mesh-Dienst, Rollenwahl, Reconnect und einer
-getrennten Remote-MCP-Freigabe. Der frühere Kandidat `b754d170` wurde im
-[öffentlichen CI-Lauf](https://github.com/NMKato/KatoSync/actions/runs/44319035816)
-gebaut und getestet, lokal mit Developer ID signiert, von Apple notarisiert
-und als identisches Paket auf M2 Pro und M3 verifiziert. Zwei echte
-60-Sekunden-Clientläufe bestanden mit acht beziehungsweise neun Heartbeats
-und bestätigtem Stop. Derselbe Serverprozess verband sich zwischen den
-Clientläufen erneut; sein 300-Sekunden-Fenster endete jedoch ohne anwesenden
-Client mit Exit 5 und besitzt deshalb **keinen Server-Gesamt-PASS**.
-Paket-Hashes, Nachweise und Grenzen stehen im
-[Beta-Integrationsprotokoll](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md).
+| Version | Plattform | Stand |
+| :-- | :-- | :-- |
+| **2.0 Beta 29** | macOS | [als Download verfügbar](https://github.com/NMKato/KatoSync/releases) |
+| **4.0** | macOS und Windows | private Erprobung; Quellcode in diesem Repo, noch kein Download |
 
-**Der vorgesehene Ablauf:** anmelden → **Verbinden** → eigene aktuelle
-Geräteregistrierungen laden → Gegenstelle auswählen → bei Bedarf Einladung
-und SAS bestätigen → **Server/Client** wählen → native Verbindung starten.
-„Verbunden“ verlangt eine frische, kryptografisch bestätigte Verbindung.
-Historische App-Registrierungen, gespeicherte Kopplungen und zuletzt gemeldete
-Cloud-Präsenz werden nicht als aktuell erreichbare Computer gezählt.
-
-Für die erste private macOS-Beta ist ein aktives gemeinsames **Tailscale-Konto**
-Voraussetzung. Der Mesh-Dienst bindet nur die verifizierte private Adresse,
-prüft beide Geräteschlüssel und erneuert seine Berechtigung fortlaufend.
-Temporäre Netzfehler werden mit begrenztem Backoff behandelt; Abmelden,
-Trennen, falscher Schlüssel und Widerruf schließen den Kanal.
-
-Die bereits registrierte ChatGPT-MCP-Anbindung ist ein separater Zugriffsweg.
-Ein erfolgreicher synthetischer Ping ist noch kein Gerätezugriff. Dafür sind
-eine exakt gebundene OAuth-Client-Freigabe, aktuelle Gerätefreigabe und echte
-native Präsenz nötig. Die neue Freigabeoberfläche führt den Owner durch die
-erforderliche frische MFA-Bestätigung.
-
-Die produktive MCP-Providerfreigabe sowie DB-/Worker-Freischaltung und echte
-MCP-/MFA-/Gerätefreigabe bleiben offen. Die roten Picomatch-Audits sind
-**historische Ergebnisse**: Der frische Registry-Audit vom 18. November um
-**17:52 UTC** bestand auf Linux und dem M3 mit **Exit 0 und null Befunden**.
-Lockfile und Audit-Schwelle blieben unverändert; der abschließende CI-Lauf
-für den neuen Release-Quellstand ist weiter offen.
-[Audit-Nachweis und Chronologie](docs/KATOSYNC_BETA4_DEPENDENCY_AUDIT_20261118.md).
-Die nachfolgenden Korrekturen für
-temporäre Authority-Fehler und einen leichter auffindbaren Verbindungseinstieg
-sind im zweiten Kandidaten `232822fb` enthalten. Sein
-[nativer CI-Paketbau](https://github.com/NMKato/KatoSync/actions/runs/44327673503)
-bestand mit **482 bestandenen, 0 fehlgeschlagenen und 8 ignorierten Tests**; TypeScript und
-Vite bestanden einschließlich der korrigierten Rollen-Radiobuttons. Der
-vorangehende Node-Lauf bestand mit **984/984 Tests**; die genaue Zuordnung
-steht im Beta-Protokoll. Candidate 2 ist inzwischen mit Developer ID signiert,
-von Apple notarisiert und als identisches Paket auf beiden Macs geprüft.
-Auf M3 wurden Navigation, Mesh-Karte, Rollenwahl und nativer Serverstart
-sichtbar geprüft. Zwei M2-Clientläufe bestanden mit sechs beziehungsweise
-drei beobachteten Heartbeats und bestätigtem Stop; der anschließende M3-UI-Stop
-gab den Listener frei. Remote-Jobs oder neue Pins wurden dabei nicht erzeugt.
-Der zuletzt physisch geprüfte dritte Kandidat `0c85c5d0` enthält auch den Fix für die Race beim
-ersten Bootstrap. Sein
-[nativer CI-Paketbau](https://github.com/NMKato/KatoSync/actions/runs/44336643584)
-bestand mit **482 bestandenen und 8 ignorierten Tests**; Linux und Windows
-bestanden jeweils **986 Node-Tests**, darunter die sechs Bootstrap-Regressionen.
-Candidate 3 ist mit Developer ID signiert und von Apple notarisiert; dasselbe
-Paket wurde auf M2 und M3 geprüft. Auf M3 funktionierten Kontoliste, vorhandene
-Peer-Auswahl und Serverstart über die GUI ohne die bisher mögliche
-120-Sekunden-Wartezeit. Der M2-Client bestand mit **sechs bestätigten
-Heartbeats, bestätigtem Stop und Exit 0**. Die M3-GUI zeigte währenddessen
-„Sicher verbunden“, nach dem Client-Ende den korrekten Wartezustand und nach
-dem UI-Stop „Bereit zum Verbinden“ ohne verbleibenden Mesh-Listener.
-Die physischen Durchläufe nutzten bereits gekoppelte Geräte; eine neue
-Anfrage samt Annahme wurde damit nicht zusätzlich abgenommen. Auf beiden
-Macs verweist die neue sichtbare Verknüpfung `~/Applications/KatoSync Beta4.app`
-auf den geprüften Candidate 3; keine bestehende App wurde überschrieben.
-Diese eigenen Candidate-3-Nachweise stehen im Beta-Protokoll;
-[Integrations-PR #283](https://github.com/NMKato/KatoSync/pull/283) führt den
-Quellstand zusammen. Eine vollständige 4.0- oder MCP-Freigabe folgt daraus nicht.
-
-Die bisherigen Sicherheitsnachweise der Stages 4AG–4AM bleiben in ihren
-datierten QA-Protokollen erhalten. Quelltests, lokale Test-Sockets und frühere
-signierte Pakete werden nicht als Abnahme des aktuellen Kandidaten ausgegeben.
-**4.0 bezeichnet das Produktziel; ein vollständiges 4.0-Release ist noch nicht
-veröffentlicht.**
-
-### Neuer Quellstand nach Candidate 3
-
-Projektgebundenes RAG ist an registrierte Quellen und SQLite/FTS5 angebunden.
-Die lokale Chatansicht bietet jetzt eine ausdrückliche Aktualisierung mit
-geprüfter Sicherung und einen **Markdown-/Obsidian-Snapshot-Export** über die
-native Ordnerauswahl. Automatische Cross-Repo-Abfragen, das Fortschreiben
-von `PROJECT_STATUS_FLOW.md` und Wissensreplikation über Mesh bleiben offen.
-[Projektwissen: Umfang und Grenzen](docs/KATOSYNC_BETA4_PROJECT_KNOWLEDGE_20261118.md).
-
-Der neue [native Git-Status](docs/KATOSYNC_BETA4_NATIVE_GIT_STATUS_20261118.md)
-bindet den lesenden Aufruf an eine frische Clientfreigabe und die lokal
-ausgewählten Projekte. Terminal-/CLI-Fernsteuerung, Computersteuerung und
-automatischer Providerwechsel auf das lokale Modell sind damit nicht freigegeben.
-
-**Prüfstand:** Am zusammengeführten Code-Stand `65f664a` bestanden
-**997 vollständige Node-Tests** ohne übersprungene Tests sowie der tatsächliche
-TypeScript-/Vite-Build auf dem M2. Der lokale native Build erreichte beim
-Kompilieren der Abhängigkeiten sein Zeitlimit; daraus folgt kein nativer PASS.
-Der abschließende GitHub-Lauf bündelt native Tests und App-Binärdatei.
-Die Connector-Integration bestand beide isolierten PostgreSQL-17-Modi.
-Produktiv sind die ersten **zwei von vier** Migrationen angewendet; die dritte
-Ausführung wurde abgebrochen und nicht erneut gestartet. Client- und
-Gerätefreigaben bleiben leer. Der finale Mac-App-Build, die neuen UI-/MCP-/Offline-Läufe
-und das vollständige 4.0-Go bleiben offen. Die neuen Quelländerungen sind
-kein nachträglicher Funktionsnachweis für das Candidate-3-Paket.
+Am 15. Dezember 2026 haben sich ein Mac und ein Windows-Rechner in der 4.0 über Tailscale gekoppelt. Beide Seiten haben den Code persönlich verglichen, und nach einem Neustart stellte Windows die Verbindung selbst wieder her. Im lokalen WLAN lief der Test in ein Zeitlimit. Der Dauertest steht noch aus.
 
 ## Was KatoSync zusammenbringt
 
-| Bereich | Funktionen | Status |
+| Bereich | Funktionen | Stand |
 | :-- | :-- | :-- |
-| **Agent Sync & Live-Monitor** | Codex/Claude-Anbindung, Provider-Status, lokale Runner, Aufgaben- und Ausführungsansichten | Desktop-Beta; einzelne Geräteszenarien noch in Prüfung |
-| **Project Work Hub** | Projektregister, sichere lokale Projektanlage, Git-/Worktree-Kontext, Resume-Paket und Herkunftsnachweise | Integrierter, getesteter **Draft-PR #75** |
-| **Context Bridge** | Projektbezogene MCP-/CLI-Leseschnittstelle mit expliziter Allowlist; Übergabe zwischen Tools vorbereiten | **Read-only Preview** in PR #75 |
-| **Projektwissen / Memory Fabric** | Projektgebundenes RAG, manuelle Aktualisierung mit Sicherung, Markdown-/Obsidian-Snapshot | Aktueller Beta4-Quellstand; neue native End-to-End-Abnahme offen. Cross-Repo-/Mesh-Wissensreplikation bleibt ausstehend. |
-| **KUAS** | Versionierte, providerübergreifende Agentenregeln und nachvollziehbare Laufmetadaten | In PR #75 integriert; **keine** Berechtigungssandbox |
-| **Kato AI / Local Brain** | Eigene lokale Modell-Runtime, Statusprüfung, Metal-/CUDA-Kandidatenerkennung und CPU-Fallback | macOS-Metal auf echtem Gerät geprüft; Windows-GPU-Inferenz offen |
-| **System Resources** | Live-CPU, verfügbarer RAM, GPU-Anzeige, Warnungen bei geringer Speicherreserve | macOS-GUI geprüft, Windows-Bibliothekstests grün; PR #75 |
-| **Local Control Bridge** | Strukturierte lokale Aufträge über Inbox/Outbox, Heartbeat und Ausführungsprotokolle | Bestehender lokaler Integrationspfad |
-| **SmartMesh / Fleet** | Kontogeräte finden, sichere Kopplung, Server-/Client-Rolle, nativer TLS-Kanal, Heartbeat und Wiederverbinden | Private macOS-Integration; aktueller Paket-/Gerätenachweis im [Beta-Protokoll](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md). Verteilte Jobs bleiben gesondert freizugeben. |
-| **Sichere autonome Zusammenarbeit** | Isolierte Task-Worktrees, exklusiver Writer-Lease, abgestufte Schreib-/Netzwerkfreigaben | **Release-Blocker**, [Issue #76](https://github.com/NMKato/KatoSync/issues/76) |
+| **Agent Sync & Live-Monitor** | Codex und Claude anbinden, lokale Modelle über Ollama oder LM Studio nutzen, Aufgaben und Läufe verfolgen | Beta |
+| **Local Control** | strukturierte lokale Aufträge über Inbox und Outbox, mit Protokoll | Beta |
+| **Projektregister** | Projekte registrieren, Git-Stand lesen, Abweichungen zwischen Dokumentation und Code erkennen | 4.0 |
+| **Projektwissen (Memory Fabric)** | projektgebundenes Wissen lokal durchsuchen, Ansicht für Obsidian | 4.0 |
+| **Kato AI / Local Brain** | eigene lokale Modell-Runtime, Chat mit Bildauswertung, auf macOS Diktat ohne Cloud | 4.0, braucht genug freien Arbeitsspeicher |
+| **SmartMesh** | eigene Geräte finden, mit Codeabgleich koppeln, verschlüsselt verbinden | 4.0, private Erprobung |
+| **MCP-Connector** | Chat-Programme wie ChatGPT erreichen freigegebene Geräte über einen eigenen Zugang | im Aufbau, bisher nur ein Verbindungstest |
+| **Sichere autonome Zusammenarbeit** | eigener Worktree je Auftrag, ein Schreiber pro Projekt, Freigaben in Stufen | offen, [Issue #76](https://github.com/NMKato/KatoSync/issues/76) |
 
-**Wichtig:** „Integriert“ und „getestet“ bedeuten nicht automatisch „im Download enthalten“. Nicht freigegebene Workflows und unbeaufsichtigtes Codeschreiben bleiben ausdrücklich beschränkt.
+**Wichtig:** „4.0“ heißt, dass der Code hier liegt, nicht dass er im Download steckt. Unbeaufsichtigtes Schreiben von Code bleibt ausdrücklich gesperrt.
 
 ## Architektur
 
 ```mermaid
 flowchart TD
-    A["KatoSync Desktop · Tauri / Rust / React"] --> B["Project Registry"]
-    B --> C["Project Resume · Context / KUAS"]
+    A["KatoSync Desktop · Tauri / Rust / React"] --> B["Projektregister"]
+    B --> C["Projektstand · Kontextpaket"]
     C --> D["Freigabe & Ausführungssteuerung"]
     D --> E["Codex CLI"]
     D --> F["Claude Code CLI"]
     D --> G["Kato AI · lokales Modell"]
     D --> H["Local Control"]
-    G --> I["Runtime · CPU / Metal / geprüfte GPU-Backends"]
-    A --> J["CPU / RAM / GPU Monitor"]
     E --> K["Aufgaben / Git / Checkpoints"]
     F --> K
     H --> K
@@ -175,7 +73,7 @@ flowchart TD
     N["Optionale Konten / Cloud-Dienste"] -. "bewusste Anmeldung / Datenfreigabe" .-> A
 ```
 
-Der Desktop-Kern basiert auf **Tauri 2 + Rust**, das Frontend auf **React und TypeScript**. Das Architekturziel ist **local-first und providerneutral**: Lokale Arbeitsdaten bleiben standardmäßig auf dem Gerät; Cloud- und Drittanbieterzugriffe benötigen passende Konten, Konfiguration und Freigaben. Externe Modellprovider können eigene Abonnements, API-Kosten und Datenverarbeitung mitbringen.
+Der Desktop-Kern basiert auf **Tauri 2 und Rust**, das Frontend auf **React und TypeScript**. Das Architekturziel ist **lokal zuerst und anbieterneutral**: Lokale Arbeitsdaten bleiben standardmäßig auf dem Gerät; Cloud- und Drittanbieterzugriffe benötigen passende Konten, Konfiguration und Freigaben. Externe Modellanbieter können eigene Abonnements, API-Kosten und Datenverarbeitung mitbringen. Mehr dazu in der [Architektur-Übersicht](docs/ARCHITECTURE.md).
 
 ### So soll sich die Arbeit anfühlen
 
@@ -186,25 +84,25 @@ Der Desktop-Kern basiert auf **Tauri 2 + Rust**, das Frontend auf **React und Ty
 5. **Ergebnis prüfen:** Tests, Herkunft, Änderungen und Übergabestatus nachvollziehen.
 6. **Fortsetzen:** Projekt später auf demselben oder perspektivisch einem anderen Gerät weiterführen.
 
-Die Schritte 4–6 beschreiben teilweise den **Zielablauf**, nicht bereits eine allgemein freigegebene autonome Ausführung.
+Das ist der **Zielablauf**. Das Anlegen neuer Projekte und die Schritte 4 bis 6 sind noch nicht vollständig umgesetzt.
 
-## Kato AI – die lokale Intelligenz
+## Kato AI: die lokale Intelligenz
 
-Kato AI kombiniert eine austauschbare lokale Modell-Runtime mit Status-, Speicher- und künftig Kontext- und Werkzeugfunktionen. Die lokale Ausführung ist unabhängig davon, ob Codex oder Claude angemeldet sind. Ein laufendes Modell kann beim Neustart der Oberfläche wiedererkannt werden; die Ressourcenanzeige berücksichtigt dabei den eigenen verwalteten Prozess.
+Kato AI kombiniert eine austauschbare lokale Modell-Runtime mit Status-, Speicher- und künftig Kontext- und Werkzeugfunktionen. Die lokale Ausführung ist unabhängig davon, ob Codex oder Claude angemeldet sind. Ein laufendes Modell kann beim Neustart der Oberfläche wiedererkannt werden. Fremde Modellprozesse werden nicht automatisch beendet.
 
-Der macOS-Test auf einem **M2 Pro** hat eine funktionierende lokale Inferenz mit **Metal** bestätigt. Die angezeigte GPU-Auslastung beschreibt dabei das **gesamte Gerät**, nicht die eindeutig gemessene GPU-Auslastung eines einzelnen Modells. Die Windows-Tests beweisen noch **keine** verpackte CUDA- oder Intel-GPU-Inferenz. Fremde Modellprozesse werden nicht automatisch beendet.
+Auf einem Mac mit **M2 Pro** lief die lokale Inferenz bereits mit **Metal**. Reicht der freie Arbeitsspeicher nicht, startet das Modell nicht. Eine mitgelieferte GPU-Beschleunigung unter Windows ist noch nicht nachgewiesen.
 
-## KatoSync SmartMesh – gemeinsam arbeiten, Hardware sinnvoll nutzen
+## SmartMesh: Geräte gemeinsam nutzen
 
-> **Private Beta:** Geräteauswahl und nativer Mesh-Verbindungsdienst werden im aktuellen Kandidaten zusammengeführt. Git-Übergabe, automatische Aufgabenverteilung und Schreibausführung besitzen weitere Sicherheits- und Geräteabnahmen. [Ablauf und Prüfstatus](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md), [Orchestrierungs-Gate #76](https://github.com/NMKato/KatoSync/issues/76).
+> **Private Erprobung:** Geräteauswahl und verschlüsselte Verbindung sind im Code. Git-Übergabe, automatische Aufgabenverteilung und Schreibausführung sind Ziele und brauchen eigene Sicherheitsabnahmen ([Issue #76](https://github.com/NMKato/KatoSync/issues/76)).
 
-**Eine Installation, ein intelligenter Node. Mehrere autorisierte Installationen, ein koordinierter Projektarbeitsraum.** Jeder Node erhält eine dauerhafte, widerrufbare Geräteidentität und einen selbst vorgeschlagenen, vom Nutzer änderbaren Namen – zum Beispiel „M2 Koordinator“, „M3 Builder“ oder „Windows Operator“. Seine Rolle orientiert sich an **wirklich gemessenen** Fähigkeiten, nicht an einer bloßen KI-Behauptung.
+**Eine Installation, ein intelligenter Node. Mehrere autorisierte Installationen, ein koordinierter Projektarbeitsraum.** Jeder Node erhält eine dauerhafte, widerrufbare Geräteidentität und einen Namen, den du ändern kannst.
 
 ```mermaid
 flowchart TD
-    A["Node A · Mac M2 / Koordinator"] --> R{"SmartMesh: Was wird benötigt?"}
+    A["Node A · Koordinator"] --> R{"SmartMesh: Was wird benötigt?"}
     R -->|"Repository / Git-Deltas"| G["Freigegebener Git-Remote · Feature-Branch"]
-    G -->|"Fetch + SHA-Prüfung"| B["Node B · Mac M3 / Builder"]
+    G -->|"Fetch + SHA-Prüfung"| B["Node B · Builder"]
     R -->|"Einzeldatei / Artefakt"| P["Verschlüsselter Direkttransfer LAN / P2P"]
     P --> C["Node C · Windows / Operator"]
     P -. "Nur bei Bedarf · Quoten" .-> X["Cloud-Relay"]
@@ -213,52 +111,33 @@ flowchart TD
     C -. "Status / Checkpoints" .-> S
 ```
 
-### Git-first statt ganze Repositories durchs Netz zu kopieren
+### Git zuerst, statt ganze Repositories durchs Netz zu kopieren
 
 Für ein **bestehendes, genehmigtes Git-Projekt** ist Git normalerweise der effizienteste Austauschweg: Ein berechtigter Node erstellt nach der erforderlichen Arbeitsfreigabe einen überprüften Commit auf einem **separaten Feature-Branch**. Andere berechtigte Nodes holen mit ihren **eigenen** Git-Zugängen nur die benötigten Objekte und prüfen Commit-SHA, Branch und Projektkontext. Ein geschützter Hauptzweig wird nicht automatisch verändert; Push, Merge und Veröffentlichung haben gesonderte Freigaben.
 
-Für **einzelne genehmigte Dateien, Artefakte oder private lokale Projekte** wird vorzugsweise direkt verschlüsselt übertragen: zuerst LAN/WLAN, dann direkte Internet-P2P-Verbindung, erst bei Bedarf ein kostenpflichtiger Relay. Hashes, begrenzte Pfadberechtigungen und wiederaufnehmbare Transfers schützen die Übergabe. Nicht jedes private Projekt darf auf einem externen Git-Server veröffentlicht werden.
+Für **einzelne genehmigte Dateien, Artefakte oder private lokale Projekte** wird vorzugsweise direkt verschlüsselt übertragen: zuerst LAN oder WLAN, dann eine direkte Internetverbindung, erst bei Bedarf ein Relay.
 
-**Nodes koordinieren Berechtigungen, nicht Geheimnisse:** Jeder Node prüft selbst, ob er für einen Remote Lese- oder Schreibrechte besitzt. Fehlt ein Zugang, fragt KatoSync nach einer ordentlichen Autorisierung. **Keine Weitergabe von Git-Tokens, privaten SSH-Schlüsseln, Passwörtern oder Provider-Sitzungen von Gerät zu Gerät.** KI-Agenten schlagen Arbeitsweg und zuständigen Node vor; technische Richtlinien und die geräteübergreifende Einzel-Schreibsperre entscheiden, was tatsächlich ausgeführt werden darf.
+**Nodes koordinieren Berechtigungen, nicht Geheimnisse:** Fehlt ein Zugang, fragt KatoSync nach einer ordentlichen Autorisierung. **Keine Weitergabe von Git-Tokens, privaten SSH-Schlüsseln, Passwörtern oder Provider-Sitzungen von Gerät zu Gerät.**
 
 ### Leistung intelligent verteilen
 
-SmartMesh soll verfügbare CPU, **freien** Arbeitsspeicher, erkannte GPU, nachgewiesene Backend-Beschleunigung, dedizierten VRAM **oder** gemeinsam genutzten Speicher sowie Toolchains, Laufzeitlast und Akkuzustand berücksichtigen. Damit kann beispielsweise ein GPU-Node eine lokale Modellanfrage, ein Mac den Xcode-Build und Windows eine plattformspezifische Prüfung übernehmen. **Mehrere Computer bilden dadurch aber nicht automatisch einen gemeinsamen RAM-/VRAM-Speicher.** Die aktuelle Ressourcenüberwachung liefert dafür erste technische Grundlagen; die automatische geräteübergreifende Planung ist noch offen.
-
-Für diesen internen Test werden keine kommerziellen Tarife oder Leistungszusagen veröffentlicht. Frühere Free-/Pro-Entwürfe enthalten unterschiedliche Mesh-Kontingente und müssen vor einem bezahlten Release mit Produkt, Billing und Server-Limits vereinheitlicht werden. Historische App-Identitäten dürfen nicht ohne geprüfte Zuordnung als zusätzliche physische Geräte berechnet werden.
-
-## Plattformstatus & Qualitätsnachweise
-
-**Historischer Baseline-Nachweis vom 21. Oktober 2026**, [Integrations-PR #75](https://github.com/NMKato/KatoSync/pull/75). Diese Zahlen gelten nicht für den neuen Beta-Kandidaten. Aktuelle Prüfungen und offene Geräte-/Paket-Gates: [Beta-Integrationsprotokoll](docs/KATOSYNC_BETA4_INTEGRATION_20261118.md).
-
-| Test | Ergebnis |
-| :-- | :-- |
-| macOS Rust-Bibliothek | 119 bestanden, 3 bewusst ignoriert |
-| Windows Rust-Bibliothek | 118 bestanden, 3 bewusst ignoriert |
-| macOS Node | 165 bestanden |
-| Windows Node | 161 bestanden, 4 plattformbedingt übersprungen |
-| GitHub PR Fast Gate / Windows Node / Web-Build | erfolgreich |
-| GitHub Attribution Policy | erfolgreich |
-| Vollständiger Windows-GUI-/Installer-Test | **offen** |
-| Signierter/notarisierter vollständiger Release mit echten Typst-/Poppler-Ressourcen | **offen** |
-
-Die native QA der neuen Integration wurde aus isolierten Testständen gefahren. Eine vorhandene macOS-GPU-Test-App ist **kein** allgemein freigegebenes Installationspaket. Alle relevanten Ergebnisse und Grenzen stehen im [Release-Candidate-Protokoll](https://github.com/NMKato/KatoSync/blob/integration/katosync-work-hub-gpu-candidate-20261021/docs/KATOSYNC_UNIFIED_RELEASE_CANDIDATE_2026-10-21.md).
+SmartMesh soll später CPU, **freien** Arbeitsspeicher, GPU, Toolchains, Last und Akkustand berücksichtigen. Damit kann ein Rechner mit GPU eine lokale Modellanfrage, ein Mac den Xcode-Build und Windows eine plattformspezifische Prüfung übernehmen. **Mehrere Computer bilden dadurch aber keinen gemeinsamen RAM- oder VRAM-Speicher.** Die automatische Planung über mehrere Geräte ist noch offen.
 
 ## Sicherheit und Freigaben
 
 KatoSync soll **nachweisbare technische Freigaben** bieten, nicht nur freundliche Regeln in einem KI-Prompt. Deshalb bleiben folgende Grenzen sichtbar:
 
-- Ein KUAS-Regeltext oder ein „Auto“-Schalter verleiht **keine** Schreib-, Shell-, Netzwerk- oder Veröffentlichungserlaubnis.
-- Bestehende native Runner sind **noch nicht** vollständig auf isolierte Task-Worktrees mit einem geräteübergreifenden **Single-Writer-Lease** umgestellt.
-- Die neue Projekt-MCP-Brücke ist **lesend**; sie erteilt keine Schreibrechte.
-- Projektkontext, private Dokumente, Zugangsdaten und Provider-spezifische Berechtigungen werden nicht pauschal an andere Modelle übertragen.
-- Produktive Systeme, automatische Merges und unbeaufsichtigte Schreibaufgaben erhalten erst nach unabhängiger Sicherheitsabnahme eine Freigabe.
+- Ein Regeltext oder ein „Auto“-Schalter verleiht **keine** Schreib-, Shell-, Netzwerk- oder Veröffentlichungserlaubnis.
+- Die Anmeldung am Konto macht ein Gerät noch nicht vertrauenswürdig. Jede Kopplung braucht den persönlichen Codeabgleich.
+- Bestehende lokale Runner sind **noch nicht** vollständig auf isolierte Task-Worktrees mit nur einem Schreiber umgestellt.
+- Projektkontext, private Dokumente, Zugangsdaten und Provider-Berechtigungen werden nicht pauschal an andere Modelle übertragen.
+- Produktive Systeme, automatische Merges und unbeaufsichtigte Schreibaufgaben erhalten erst nach einer unabhängigen Sicherheitsabnahme eine Freigabe.
 
-Details und Akzeptanzkriterien: [Security Gate #76](https://github.com/NMKato/KatoSync/issues/76). Bitte die Beta nicht als unbeaufsichtigten Agenten mit uneingeschränkten Systemrechten einsetzen.
+Schwachstellen bitte vertraulich melden, siehe [SECURITY.md](SECURITY.md). Bitte die Beta nicht als unbeaufsichtigten Agenten mit uneingeschränkten Systemrechten einsetzen.
 
 ## Installation und Entwicklung
 
-**Für Nutzer:** Bestehende macOS-Builds sind unter [GitHub Releases](https://github.com/NMKato/KatoSync/releases) verfügbar. Prüfe bei jedem Download Version, Plattform und Release-Hinweise. Der neue Project Work Hub und ein vollständig geprüfter Windows-Installer sind **noch nicht** als allgemeiner Release verfügbar.
+**Für Nutzer:** macOS-Builds gibt es unter [GitHub Releases](https://github.com/NMKato/KatoSync/releases). Prüfe bei jedem Download Version, Plattform und Release-Hinweise. Ein Windows-Installer ist noch nicht verfügbar.
 
 **Für Entwickler** (Node.js, Rust und native Tauri-Voraussetzungen erforderlich):
 
@@ -269,41 +148,33 @@ npm ci
 npm run dev
 # Native Desktop-Entwicklung:
 npm run tauri dev
-# Frontend-Check:
+# Prüfungen:
+npm run typecheck
+npm test
 npm run build
 ```
 
-Für die neue Projekt-/Ressourcenintegration siehe [PR #75](https://github.com/NMKato/KatoSync/pull/75). Ein Quellcode-Build ist nicht gleichbedeutend mit signierten offiziellen Installern oder einer freigegebenen Backend-Anbindung.
+Jeder Pull Request mit Codeänderungen durchläuft automatische Prüfungen für Abhängigkeiten, Web und Windows, Änderungen am nativen Teil zusätzlich auf macOS. Ein eigener Build ist nicht gleichbedeutend mit einem signierten offiziellen Installer.
 
-## Community, Accounts und geplante Dienste
+**Datenbank-Dateien** unter `supabase/` sind Kopien für Tests und werden niemals von hier angewendet, siehe [supabase/README.md](supabase/README.md).
 
-Die **lokale Nutzung und selbst betriebene Infrastruktur** sollen vom optionalen verwalteten KatoOS-Dienst getrennt sein. Angedacht ist ein Einstiegsangebot für Konten und begrenzte Synchronisation sowie ein kostenpflichtiger Dienst für zusätzliche Cloud-Funktionen und Kapazitäten. **Tarife, Preise, Gratis-Kontingente und Hosted-AI-Nutzung sind noch nicht beschlossen oder zugesichert.**
+## Community, Konten und geplante Dienste
 
-Ein Konto allein soll keine unbegrenzte Nutzung kostenpflichtiger KI-Modelle, GPU-Inferenz, Cloud-Speicher oder API-Weiterleitungen freischalten. Externe KI-Abos/API-Tarife können separat anfallen. Vor einem öffentlichen Ausbau werden Quoten, Missbrauchsschutz, Datenschutzbedingungen und Abrechnung geprüft.
+Die **lokale Nutzung und selbst betriebene Infrastruktur** sollen vom optionalen verwalteten KatoOS-Dienst getrennt sein. **Tarife, Preise, Gratis-Kontingente und Hosted-AI-Nutzung sind noch nicht beschlossen oder zugesichert.** Externe KI-Abos und API-Tarife können separat anfallen.
 
-**Quellcode und Lizenz:** Dieses Repository ist öffentlich einsehbar. Eine ausdrückliche Open-Source-Lizenz ist zum Stand dieser README **noch nicht im Repository nachgewiesen**. Öffentlich zugänglicher Quellcode ist ohne passende Lizenz nicht automatisch Open Source. Nutzungs-, Änderungs- und Weitergaberechte müssen vor einem Open-Source-Release durch eine Lizenz geklärt werden. Eine spätere verwaltete Cloud-Leistung kann unabhängig davon kostenpflichtig sein.
+**Quellcode und Lizenz:** Dieses Repository ist öffentlich einsehbar, hat aber noch **keine Open-Source-Lizenz**. Nutzungs-, Änderungs- und Weitergaberechte werden vor einem Open-Source-Release durch eine Lizenz geklärt. Bis dahin gilt [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Screenshots & Demo
+## Roadmap zur 4.0
 
-Eine neue, plattformübergreifende Bilderstrecke ist geplant: **Project Work Hub**, **Agent Sync**, **Kato AI**, **CPU/RAM/GPU**, **SmartMesh / Fleet-Topologie**, **Live-Monitor**, **Checkpoints** und **Windows/macOS**. Wir ergänzen verifizierte Screenshots und kurze Demos erst nach der GUI-/Release-Abnahme, damit keine veraltete Mistral-Oberfläche als aktueller Funktionsstand erscheint.
-
-## Roadmap
-
-Die verbindlichen 4.0-Ziele und ihre getrennten Abnahmen stehen in der [Agent-Birth- und Release-Roadmap](docs/KATOSYNC_4_0_AGENT_BIRTH_RELEASE_ROADMAP_2026-11-04.md). Die folgende Übersicht enthält die bereits vorhandene Basis und weiterhin offene Gesamtziele; ein Mesh-Test erfüllt nicht automatisch Agenten-, Billing- oder Windows-Gates.
-
-- [x] Lokaler Runner / Agent Sync und Local Control als technische Basis
-- [x] Projektregister, Projektanlage, Resume-Kontext, KUAS und read-only MCP-Brücke im Integrations-Draft
-- [x] CPU-/RAM-/GPU-Dashboard und realer macOS-Metal-Test
-- [x] Native macOS- und Windows-Regression der Integrationsrunde
-- [ ] [#76: isolierte Worktrees, Freigaben, dauerhafter Writer-Lease](https://github.com/NMKato/KatoSync/issues/76)
-- [ ] Durchgehender Test: Projekt → freigegebener Agentenwechsel → Edit → Checkpoint → unabhängige Tests
-- [ ] Vollständige Windows- und macOS-Installer mit realen Ressourcen, GUI-/Gerätetests, Signierung
-- [ ] SmartMesh: vertrauenswürdige Gerätenamen/Identitäten, Fähigkeitsrouting, Git-first-Handoff, LAN/P2P/Relay-Fallback, unabhängige Git-Logins und Remote-Writer-Lease
-- [ ] Durchgehende Geräteabnahme für projektgebundenes RAG, manuellen Refresh und Obsidian-Snapshot-Export
-- [ ] Automatische Cross-Repo-Abfragen, Project-Status-Flow-Writer und Mesh-Wissensreplikation
-- [ ] Verifizierter automatischer Provider-/Local-Brain-Fallback und freigegebene Terminal-/Computersteuerung
-- [ ] Optionale Cloud-Tarife, Limits und Datenschutz-/Sicherheitsabnahme
-- [ ] Neue Screenshots, Demo-Video, Download-Seite und eindeutig definierte Open-Source-Lizenz
+- [x] Lokaler Runner, Agent Sync und Local Control als technische Basis
+- [x] Projektregister und Kontextpaket
+- [x] Kopplung zwischen macOS und Windows mit Codeabgleich
+- [ ] MCP-Connector mit echten Gerätewerkzeugen
+- [ ] [Isolierte Worktrees, Freigaben in Stufen und nur ein Schreiber pro Projekt](https://github.com/NMKato/KatoSync/issues/76)
+- [ ] SmartMesh im Dauertest: Ruhezustand, Widerruf, lokales Netz
+- [ ] Durchgehender Test: Projekt, freigegebener Agentenwechsel, Änderung, Checkpoint, unabhängige Tests
+- [ ] Signierte Installer für macOS und Windows mit automatischen Updates
+- [ ] Neue Screenshots, Demo-Video und eindeutig definierte Lizenz
 
 ## Herkunft des Projekts
 
@@ -314,12 +185,12 @@ KatoSync begann als **Schulprojekt rund um Mistral und die Übergabe von KI-Aufg
 <details>
 <summary><strong>English summary</strong></summary>
 
-**KatoSync** is a local-first project workspace and AI orchestration desktop app built with Tauri, Rust, React and TypeScript. It brings project registration and resumption, context sharing, Codex/Claude runners, a local **Kato AI** runtime, and CPU/RAM/GPU monitoring into one interface. The planned **SmartMesh** connects independently authenticated nodes, prefers Git for approved repository handoffs and encrypted LAN/P2P transfers for files, and routes authorized tasks to capable CPU/GPU machines. Nodes do not share raw credentials or magically pool physical RAM/VRAM.
+**KatoSync** is a local-first desktop app for macOS and Windows, built with Tauri, Rust, React and TypeScript. It brings a project registry, project knowledge, Codex and Claude runners and a local **Kato AI** runtime into one interface. **SmartMesh** pairs your own devices after a personal code comparison and connects them over an encrypted channel. Nodes do not share raw credentials or pool physical RAM or VRAM.
 
-The latest Project Work Hub + GPU integration has passed macOS and Windows native source tests, but remains a **draft integration**, not a generally released cross-platform installer. Safe unattended code-writing is blocked until isolated worktrees, scoped permissions and a verifiable single-writer lease are independently reviewed. Managed accounts and paid cloud services are being considered, but no pricing or service entitlements are promised. Repository licensing has not yet been finalized.
+Version 2.0 Beta 29 is available for macOS. Version 4.0 is in private testing on macOS and Windows; its source is in this repository, but there is no download yet. Unattended code-writing stays blocked until isolated worktrees, scoped permissions and a single-writer lease have been reviewed independently. No pricing or service entitlements are promised, and the repository license has not been finalized.
 
 </details>
 
 <div align="center">
-<sub>Ein Projekt von <strong>KatoOS / NMKato Solutions</strong> · Entwicklung und Dokumentation: November 2026</sub>
+<sub>Ein Projekt von <strong>KatoOS / NMKato Solutions</strong> · Dezember 2026</sub>
 </div>

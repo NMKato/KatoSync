@@ -41,6 +41,7 @@ import {
   ShieldCheck,
   Settings,
   SlidersHorizontal,
+  Monitor,
   Square,
   StopCircle,
   Sun,
@@ -66,10 +67,14 @@ import {
   Toggle
 } from "./components/Primitives";
 import { RichMarkdown } from "./components/RichMarkdown";
+import { StartupScreen } from "./components/StartupScreen";
 import { RemoteCommanderUsagePanel } from "./components/RemoteCommanderUsagePanel";
 import { LocalControlLiveMonitor } from "./components/LocalControlLiveMonitor";
 import { AgentLiveMonitor } from "./components/AgentJobViews";
 import { ProviderManager } from "./components/ProviderManager";
+import { uxCopy } from "./lib/uxCopy40";
+import { AccountMeshProvider } from "./contexts/AccountMeshContext";
+import { AccountDeviceNotifications } from "./components/AccountDevicesCard";
 import { ProjectRegistryWorkspace } from "./components/ProjectRegistryWorkspace";
 import { MasterChatWorkspace } from "./components/MasterChatWorkspace";
 import type { GithubIssueHandoff } from "./lib/githubChatHandoff";
@@ -110,7 +115,8 @@ import {
 import { briefingToMarkdown } from "./lib/briefingExport";
 import { safeHttpUrl } from "./lib/url";
 import { useT, type Lang, type TFunc, type TKey } from "./i18n";
-import { licenseAgreement, licenseAgreements } from "./lib/license";
+import { licenseAgreement } from "./lib/license";
+import { LicenseDialog } from "./components/LicenseDialog";
 import { APP_VERSION_LABEL, weekdayLabels } from "./lib/defaults";
 import {
   useKatoSyncViewModel,
@@ -135,16 +141,16 @@ const agentSyncSteps: Array<{ id: StepId; icon: typeof Activity }> = [
   { id: "agentDashboard", icon: Gauge },
   { id: "agentProviders", icon: Bot },
   { id: "agentVision", icon: Orbit },
-  { id: "agentJobs", icon: Workflow },
-  { id: "agentMasterChat", icon: MessageSquareText },
-  { id: "agentMonitor", icon: Activity },
   { id: "agentProjects", icon: FolderOpen },
+  { id: "agentJobs", icon: Workflow },
+  { id: "agentMonitor", icon: Activity },
   { id: "agentHistory", icon: History },
+  { id: "agentMasterChat", icon: MessageSquareText },
   { id: "agentSettings", icon: Settings }
 ];
 
 const weekdays = Object.keys(weekdayLabels) as Weekday[];
-type ThemeMode = "dark" | "light";
+type ThemeMode = "dark" | "light" | "auto";
 const onboardingDoneKey = "katosync.onboarding.done";
 const acknowledgedHintsKey = "katosync.acknowledgedHints";
 const acceptedLicenseKey = "katosync.license.acceptedVersion";
@@ -272,9 +278,13 @@ export default function App() {
     }).catch(()=>{if(current)setKatoosBadgeVerified(false);});
     return ()=>{current=false;};
   },[vm.sessionStatus.loggedIn,vm.sessionStatus.email]);
-  const [theme, setTheme] = useState<ThemeMode>(() => {
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const stored = localStorage.getItem("katosync.theme");
-    return stored === "light" ? "light" : "dark";
+    return stored === "dark" || stored === "auto" ? stored : "light";
+  });
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const stored = localStorage.getItem("katosync.theme");
+    return stored === "dark" || (stored === "auto" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
   });
   const [hintsOpen, setHintsOpen] = useState(false);
   const [acknowledgedHintSignature, setAcknowledgedHintSignature] = useState(
@@ -300,6 +310,7 @@ export default function App() {
   // Root-Modus: pro Sitzung erst ueber das Gateway gewaehlt; der zuletzt genutzte Modus ist lokal
   // gemerkt und im Gateway vorausgewaehlt.
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null>(null);
+  const [deviceFocusRequested, setDeviceFocusRequested] = useState(false);
   const [rememberedMode, setRememberedMode] = useState<WorkspaceMode | null>(() => readRememberedMode(localStorage));
   // The only auto-resume attempt is at authenticated startup, not whenever a
   // user intentionally switches back to the workspace gateway.
@@ -309,14 +320,29 @@ export default function App() {
     () => localStorage.getItem(acceptedLicenseKey) !== licenseAgreement.version
   );
   const [licenseChecked, setLicenseChecked] = useState(false);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const preferencesButtonRef = useRef<HTMLButtonElement | null>(null);
+  const preferencesPanelRef = useRef<HTMLDivElement | null>(null);
   const { config } = vm;
   const { t, lang, setLang } = useT();
+  const ux = uxCopy(lang);
   const workState = getWorkState(vm.busy, t);
   const WorkIcon = workState?.icon;
   const activities = buildActivities(vm, t);
   const visibleStep = toVisibleStep(vm.activeStep);
   const page = pageCopy(visibleStep, t);
   const isAgentSync = workspaceMode === "agentSync";
+  // A successful sign-in should not occupy Agent Sync screen space indefinitely.
+  // Do not automatically hide errors, warnings or newer notices.
+  useEffect(() => {
+    const message = vm.notice;
+    if (!isAgentSync || message?.kind !== "ok" || !message.text.startsWith("Angemeldet als ")) return;
+    const timeout = window.setTimeout(() => {
+      vm.setNotice((current) => current === message ? null : current);
+    }, 6500);
+    return () => window.clearTimeout(timeout);
+  }, [isAgentSync, vm.notice, vm.setNotice]);
   const widgetPreviewEnabled=import.meta.env.VITE_KATOSYNC_DESKTOP_WIDGET_QA==="1";
   const [widgetError,setWidgetError]=useState(false);
   const widgetReport=useMemo(()=>projectDesktopWidget(
@@ -349,9 +375,42 @@ export default function App() {
   );
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("katosync.theme", theme);
-  }, [theme]);
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setTheme(themeMode === "auto" ? (media.matches ? "dark" : "light") : themeMode);
+    update();
+    media.addEventListener("change", update);
+    localStorage.setItem("katosync.theme", themeMode);
+    return () => media.removeEventListener("change", update);
+  }, [themeMode]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+
+  useEffect(() => {
+    if (["agentJobs", "agentMasterChat", "agentMonitor", "agentProjects", "agentHistory", "logs"].includes(visibleStep)) {
+      setMoreNavOpen(true);
+    }
+  }, [visibleStep]);
+
+  // Only local UI behavior: no account, model, queue or grant action.
+  useEffect(() => {
+    if (!preferencesOpen) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPreferencesOpen(false);
+        preferencesButtonRef.current?.focus();
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (!preferencesPanelRef.current?.contains(event.target) &&
+          !preferencesButtonRef.current?.contains(event.target)) setPreferencesOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+    };
+  }, [preferencesOpen]);
 
   // Verlauf: jeden abgeschlossenen Lauf in den lokalen Run-Ring schreiben (dedupliziert ueber finishedAt).
   // In State gehalten, damit der frisch beendete Lauf sofort im Cockpit erscheint (kein Render-Lag, kein Parse pro Render).
@@ -490,7 +549,27 @@ export default function App() {
     enterMode(mode);
   };
 
+  // Direkter Geräteeinstieg: nur navigieren; Registrierung und Freigabe bleiben explizit.
+  const openDevices = () => {
+    setDeviceFocusRequested(true);
+    enterModeAt("agentSync", "agentProviders");
+  };
+
+  useEffect(() => {
+    if (!deviceFocusRequested || workspaceMode !== "agentSync" || visibleStep !== "agentProviders" || licenseOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById("section-account-devices");
+      if (target) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "start", behavior: "auto" });
+        setDeviceFocusRequested(false);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [deviceFocusRequested, workspaceMode, visibleStep, licenseOpen]);
+
   const acceptLicense = () => {
+    if (!licenseChecked) return;
     localStorage.setItem(acceptedLicenseKey, licenseAgreement.version);
     setLicenseChecked(false);
     setLicenseOpen(false);
@@ -632,12 +711,7 @@ export default function App() {
   }
 
   if (!config) {
-    return (
-      <div className="boot-screen">
-        <Loader2 className="spin" size={28} />
-        <span>{t("shell.preparing")}</span>
-      </div>
-    );
+    return <StartupScreen pending={vm.bootPending} error={vm.bootError} onRetry={vm.retryBoot} />;
   }
 
   if (!vm.sessionStatus.loggedIn) {
@@ -660,20 +734,20 @@ export default function App() {
     />
   ) : null;
 
-  if (!workspaceMode) {
-    return (
-      <>
-        <ModeGateway onChoose={enterMode} remembered={rememberedMode} />
-        {licenseDialog}
-        {vm.logoutFlow ? <LogoutDialog vm={vm} /> : null}
-        {vm.cloudPasswordPrompt ? <CloudPasswordDialog vm={vm} /> : null}
-      </>
-    );
-  }
-
   const navSteps = isAgentSync ? agentSyncSteps : mistralSteps;
 
+  // Kontoverbindungen und Gerätehinweise leben ab der Anmeldung über beide
+  // Ansichten hinweg; die Workspacewahl darf diesen Zustand nicht neu starten.
   return (
+    <AccountMeshProvider key={vm.sessionStatus.email ?? "signed-in-account"}>
+      {!workspaceMode ? (
+        <>
+          <ModeGateway onChoose={enterMode} onOpenDevices={openDevices} remembered={rememberedMode} />
+          {licenseDialog}
+          {vm.logoutFlow ? <LogoutDialog vm={vm} /> : null}
+          {vm.cloudPasswordPrompt ? <CloudPasswordDialog vm={vm} /> : null}
+        </>
+      ) : (
     <div className={`app-shell mode-${workspaceMode}`}>
       <aside className="sidebar">
         <div className="brand">
@@ -688,52 +762,98 @@ export default function App() {
 
         <ModeSwitch mode={workspaceMode} onChange={enterMode} />
 
-        <nav className="steps" aria-label={isAgentSync ? t("mode.agentSyncNav") : t("mode.mistralNav")}>
-          {navSteps.map((step) => (
-            <StepButton
-              active={visibleStep === step.id}
-              description={t(`nav.${step.id}.desc` as TKey)}
-              icon={step.icon}
-              key={step.id}
-              label={t(`nav.${step.id}` as TKey)}
-              onClick={() => handleStepSelect(step.id)}
-            />
-          ))}
+        <nav className="steps ks40-sidebar-nav" aria-label={isAgentSync ? t("mode.agentSyncNav") : t("mode.mistralNav")}>
+          <div className="ks40-nav-primary">
+            {(isAgentSync ? navSteps : navSteps.slice(0, 3)).map((step) => (
+              <StepButton active={visibleStep === step.id}
+                description={t(("nav." + step.id + ".desc") as TKey)}
+                icon={step.icon} key={step.id}
+                label={t(("nav." + step.id) as TKey)}
+                onClick={() => handleStepSelect(step.id)} />
+            ))}
+          </div>
+          {!isAgentSync && navSteps.length > 3 ? (
+            <>
+              <button aria-expanded={moreNavOpen}
+                aria-label={moreNavOpen ? ux.workspaceCollapse : ux.workspaceExpand}
+                className="ks40-nav-group-toggle"
+                onClick={() => setMoreNavOpen((open) => !open)} type="button">
+                <LayoutGrid size={17} />
+                <span>{ux.workspace}</span>
+                <ChevronDown className={moreNavOpen ? "is-open" : ""} size={15} />
+              </button>
+              {moreNavOpen ? (
+                <div className="ks40-nav-secondary">
+                  {navSteps.slice(3).filter((step) => step.id !== "settings" && step.id !== "agentSettings").map((step) => (
+                    <StepButton active={visibleStep === step.id}
+                      description={t(("nav." + step.id + ".desc") as TKey)}
+                      icon={step.icon} key={step.id}
+                      label={t(("nav." + step.id) as TKey)}
+                      onClick={() => handleStepSelect(step.id)} />
+                  ))}
+                </div>
+              ) : null}
+            </>
+          ) : null}
         </nav>
 
         <div className="sidebar-footer">
-          <HoverTip
-            description={presentation ? t("sidebar.presentationTitleOn") : t("sidebar.presentationDesc")}
-            title={presentation ? t("sidebar.presentationOn") : t("sidebar.presentation")}
-          >
-            <button
-              className={`ghost license-link${presentation ? " is-active" : ""}`}
-              onClick={togglePresentation}
-              type="button"
-            >
-              {presentation ? <EyeOff size={16} /> : <Eye size={16} />}
-              <span>{presentation ? t("sidebar.presentationOn") : t("sidebar.presentation")}</span>
+          <div className="ks40-settings-holder">
+            <button aria-controls="ks40-preferences-panel" aria-expanded={preferencesOpen}
+              aria-label={isAgentSync ? `${ux.appearance} / ${ux.language}` : ux.preferences}
+              title={isAgentSync ? `${ux.appearance} / ${ux.language}` : ux.preferences}
+              className={"ghost ks40-settings-button" + (preferencesOpen ? " is-open" : "")}
+              onClick={() => setPreferencesOpen((open) => !open)}
+              ref={preferencesButtonRef} type="button">
+              <Settings size={18} /><span>{isAgentSync ? `${ux.appearance} · ${ux.language}` : ux.preferences}</span>
             </button>
-          </HoverTip>
-          <label className="ghost license-link lang-switch" title={t("sidebar.languageTitle")}>
-            <Languages size={16} />
-            <select
-              aria-label={t("sidebar.languageTitle")}
-              onChange={(event) => setLang(event.target.value as Lang)}
-              value={lang}
-            >
-              <option value="de">{t("lang.de")}</option>
-              <option value="en">{t("lang.en")}</option>
-              <option value="es">{t("lang.es")}</option>
-              <option value="ru">{t("lang.ru")}</option>
-            </select>
-          </label>
-          <HoverTip description={t("sidebar.licenseDesc")} title={t("sidebar.license")}>
-            <button className="ghost license-link" onClick={() => setLicenseOpen(true)} type="button">
-              <FileText size={16} />
-              <span>{t("sidebar.license")}</span>
-            </button>
-          </HoverTip>
+            {preferencesOpen ? (
+              <div aria-label={ux.preferences} className="ks40-settings-panel"
+                id="ks40-preferences-panel" ref={preferencesPanelRef} role="group">
+                <header><div><strong>{ux.preferences}</strong><small>{ux.preferencesHint}</small></div>
+                  <button aria-label={ux.close} className="ks40-icon-close" onClick={() => {
+                    setPreferencesOpen(false); preferencesButtonRef.current?.focus();
+                  }} type="button"><X size={17} /></button>
+                </header>
+                <button aria-pressed={presentation} className="ks40-settings-option" onClick={togglePresentation} type="button">
+                  {presentation ? <EyeOff size={18} /> : <Eye size={18} />}
+                  <span><strong>{ux.presentation}</strong><small>{ux.presentationHint}</small></span>
+                  <span className={"ks40-choice-indicator" + (presentation ? " is-on" : "")} aria-hidden="true" />
+                </button>
+                <label className="ks40-settings-option ks40-language-option">
+                  <Languages size={18} />
+                  <span><strong>{ux.language}</strong></span>
+                  <select aria-label={ux.language} onChange={(event) => setLang(event.target.value as Lang)} value={lang}>
+                    <option value="de">{t("lang.de")}</option>
+                    <option value="en">{t("lang.en")}</option>
+                    <option value="es">{t("lang.es")}</option>
+                    <option value="ru">{t("lang.ru")}</option>
+                  </select>
+                </label>
+                <div className="ks4-theme-choices" role="group" aria-label="Design">
+                  {(["light", "dark", "auto"] as const).map(mode =>
+                    <button key={mode} aria-pressed={themeMode === mode}
+                      aria-label={mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}
+                      title={mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}
+                      onClick={() => setThemeMode(mode)} type="button">
+                      {mode === "light" ? <Sun size={14}/> : mode === "dark" ? <Moon size={14}/> : <Monitor size={14}/>}
+                      <span className="ks4-theme-label">{mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}</span>
+                    </button>)}
+                </div>
+                <button className="ks40-settings-option" onClick={() => {
+                  setPreferencesOpen(false);
+                  handleStepSelect(isAgentSync ? "agentSettings" : "settings");
+                }} type="button">
+                  <SlidersHorizontal size={18} /><span><strong>{ux.advancedSettings}</strong></span><ChevronRight size={16} />
+                </button>
+                <button className="ks40-settings-option" onClick={() => {
+                  setPreferencesOpen(false); setLicenseOpen(true);
+                }} type="button">
+                  <FileText size={18} /><span><strong>{ux.terms}</strong></span><ChevronRight size={16} />
+                </button>
+              </div>
+            ) : null}
+          </div>
           {vm.sessionStatus.loggedIn ? (
             <div className="sidebar-account">
               <span className="sidebar-account-email" title={t("sidebar.account")}>
@@ -758,15 +878,30 @@ export default function App() {
               <span>{t("sidebar.quit")}</span>
             </button>
           </HoverTip>
-          <span className="app-version-label">KatoSync {APP_VERSION_LABEL}</span>
+          {isAgentSync ? <div className="ks4-theme-choices ks4-theme-footer" role="group" aria-label="Farbschema">
+            {(["light", "dark", "auto"] as const).map(mode =>
+              <button key={mode} type="button" aria-pressed={themeMode === mode}
+                aria-label={mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}
+                title={mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}
+                onClick={() => setThemeMode(mode)}>
+                {mode === "light" ? <Sun size={14}/> : mode === "dark" ? <Moon size={14}/> : <Monitor size={14}/>}
+                <span className="ks4-theme-label">{mode === "light" ? ux.themeLight : mode === "dark" ? ux.themeDark : ux.themeAuto}</span>
+              </button>)}
+          </div> : null}
+          <span className="app-version-label">{isAgentSync ? "KatoSync 4.0 · UX Beta" : "KatoSync " + APP_VERSION_LABEL}</span>
         </div>
       </aside>
 
       <main className="workspace">
         <header className={`topbar${isAgentSync ? " agent-sync-topbar" : ""}`}>
           <div>
-            <h1>{page.title}</h1>
-            <p>{page.text}</p>
+            <h1>{isAgentSync ? "Agent Sync" : page.title}</h1>
+            <p>{isAgentSync ? ({
+              de: "KI-Kontrollzentrum für Geräte, Provider und Aufgaben",
+              en: "AI control center for devices, providers and tasks",
+              es: "Centro de control de IA para dispositivos, proveedores y tareas",
+              ru: "Центр управления ИИ, устройствами и задачами"
+            })[lang] : page.text}</p>
           </div>
           {isAgentSync ? (
             <AgentReadinessStrip vm={vm} onNavigate={handleStepSelect} />
@@ -816,7 +951,7 @@ export default function App() {
               aria-label={theme === "dark" ? t("topbar.themeLight") : t("topbar.themeDark")}
               aria-pressed={theme === "light"}
               className={`theme-switch ${theme}`}
-              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+              onClick={() => setThemeMode(theme === "dark" ? "light" : "dark")}
               title={theme === "dark" ? t("topbar.themeLight") : t("topbar.themeDark")}
               type="button"
             >
@@ -923,14 +1058,14 @@ export default function App() {
           {visibleStep === "dashboard" ? <CockpitPanel vm={vm} runHistory={runHistory} /> : null}
 
           {visibleStep === "agentDashboard" ? (
-            <AgentSyncDashboard vm={vm} onNavigate={handleStepSelect} />
+            <AgentSyncDashboard vm={vm} onNavigate={handleStepSelect} presentation={presentation} />
           ) : null}
           {visibleStep === "agentVision" ? <VisionWorkspace vm={vm} /> : null}
           {visibleStep === "agentJobs" ? (
             <AgentSyncJobs vm={vm} onOpenMistralTasks={() => enterModeAt("mistral", "projectBoard")} />
           ) : null}
           {visibleStep === "agentProviders" ? <>
-            <ProviderManager vm={vm} onChatHandoff={handleGithubChatHandoff} />
+            <ProviderManager vm={vm} onNavigate={handleStepSelect} onChatHandoff={handleGithubChatHandoff} openDevicesRequested={deviceFocusRequested} />
           </> : null}
           {visibleStep === "agentMasterChat" ? <MasterChatWorkspace
             projects={vm.projects.registry.projects}
@@ -1593,6 +1728,9 @@ export default function App() {
       {vm.logoutFlow ? <LogoutDialog vm={vm} /> : null}
       {vm.cloudPasswordPrompt ? <CloudPasswordDialog vm={vm} /> : null}
     </div>
+      )}
+      <AccountDeviceNotifications devicesVisible={workspaceMode === "agentSync" && visibleStep === "agentProviders"} onOpenDevices={openDevices} />
+    </AccountMeshProvider>
   );
 }
 
@@ -3100,83 +3238,6 @@ function LoginGate({ vm }: { vm: ReturnType<typeof useKatoSyncViewModel> }) {
         <p className="login-hint">{import.meta.env.VITE_KATOOS_AUTH_QA==="1"?
           t("auth.katoosQaHint"):t("login.hint")}</p>
       </div>
-    </div>
-  );
-}
-
-function LicenseDialog({
-  accepted,
-  checked,
-  onAccept,
-  onCheckedChange,
-  onClose,
-  onQuit
-}: {
-  accepted: boolean;
-  checked: boolean;
-  onAccept: () => void;
-  onCheckedChange: (checked: boolean) => void;
-  onClose: () => void;
-  onQuit: () => void;
-}) {
-  const { t, lang } = useT();
-  // Lizenztext in der aktuell gewaehlten Sprache (Akzeptanz-/Versions-Schluessel bleibt sprachneutral).
-  const license = licenseAgreements[lang] ?? licenseAgreement;
-  return (
-    <div className="modal-backdrop license-backdrop" role="presentation">
-      <section aria-labelledby="license-title" aria-modal="true" className="license-dialog" role="dialog">
-        {accepted ? (
-          <button aria-label={t("license.closeAria")} className="icon-button license-close" onClick={onClose} type="button">
-            <X size={18} />
-          </button>
-        ) : null}
-        <header>
-          <img alt="" src="/katosync_logo_centered.png" />
-          <div>
-            <span className="section-label">KatoSync</span>
-            <h2 id="license-title">{license.title}</h2>
-            <p>
-              {t("license.meta", {
-                provider: license.provider,
-                version: license.version,
-                updatedAt: license.updatedAt
-              })}
-            </p>
-          </div>
-        </header>
-        <div className="license-body">
-          <p className="license-intro">{license.intro}</p>
-          {license.sections.map((section) => (
-            <article key={section.title}>
-              <h3>{section.title}</h3>
-              <p>{section.body}</p>
-            </article>
-          ))}
-          <p className="license-contact">{t("license.contact")}: {license.contact}</p>
-        </div>
-        <footer>
-          {accepted ? (
-            <button className="secondary" onClick={onClose} type="button">
-              {t("license.close")}
-            </button>
-          ) : (
-            <>
-              <label className="license-accept">
-                <input checked={checked} onChange={(event) => onCheckedChange(event.target.checked)} type="checkbox" />
-                <span>{license.acceptance}</span>
-              </label>
-              <div className="license-actions">
-                <button className="ghost danger" onClick={onQuit} type="button">
-                  {t("license.quit")}
-                </button>
-                <button className="primary" disabled={!checked} onClick={onAccept} type="button">
-                  {t("license.accept")}
-                </button>
-              </div>
-            </>
-          )}
-        </footer>
-      </section>
     </div>
   );
 }

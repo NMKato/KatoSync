@@ -12,6 +12,7 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  Info,
   Loader2,
   LogIn,
   PlugZap,
@@ -24,15 +25,24 @@ import {
   Unplug,
   X
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GithubAppConnectionPanel } from "./GithubAppConnectionPanel";
-import { MeshConnectionCard } from "./MeshConnectionCard";
+import { isLocalArtifactPendingCheck } from "../lib/localBrainCatalog";
+import { AccountDevicesCard } from "./AccountDevicesCard";
+import { AccountSessionRecoveryCard } from "./AccountSessionRecoveryCard";
+import { useAccountMesh } from "../contexts/AccountMeshContext";
+import { devicePresentationState } from "../lib/accountMeshContract";
 import { RemoteMcpOwnerConsentCard } from "./RemoteMcpOwnerConsentCard";
 import { ProviderBrandMark } from "./ProviderBrandMark";
+import { ConnectionCockpit, type ConnectionTile } from "./ConnectionCockpit";
+import { AgentSyncOverview40 } from "./AgentSyncOverview40";
+import type { StepId } from "../viewmodels/useKatoSyncViewModel";
+import { uxCopy } from "../lib/uxCopy40";
 import type {GithubIssueHandoff} from "../lib/githubChatHandoff";
 import { copyText } from "../lib/clipboard";
 import {
   buildSanitizedProviderDiagnostics,
+  cloudProviderAction,
   currentProviderOwner,
   displayTone,
   LOCAL_PRESETS,
@@ -91,8 +101,21 @@ function formatTime(value: string | null | undefined, withDate = true): string {
   return withDate ? date.toLocaleString() : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function ProviderManager({ vm,onChatHandoff }: { vm: ViewModel;onChatHandoff?:(handoff:Omit<GithubIssueHandoff,"revision">)=>void }) {
-  const { t } = useT();
+export function ProviderManager({ vm,onChatHandoff,onNavigate,openDevicesRequested = false }: { vm: ViewModel;onNavigate?: (step: StepId) => void;onChatHandoff?:(handoff:Omit<GithubIssueHandoff,"revision">)=>void;openDevicesRequested?:boolean }) {
+  const { t, lang } = useT();
+  const copy = uxCopy(lang);
+  const [activeDetail, setActiveDetail] = useState<ConnectionTile | null>(openDevicesRequested ? "devices" : null);
+  useEffect(() => {
+    if (openDevicesRequested) setActiveDetail("devices");
+  }, [openDevicesRequested]);
+  const visibleDetail = openDevicesRequested ? "devices" : activeDetail;
+  const accountMesh = useAccountMesh();
+  const connectedDevices = accountMesh.network
+    ? accountMesh.network.devices.filter((device) =>
+        device.deviceId !== accountMesh.network!.localDeviceId &&
+        devicePresentationState(accountMesh.network!, accountMesh.runtime,
+          device.deviceId, accountMesh.approved, accountMesh.now) === "connected").length
+    : 0;
   const [connectionRefreshEpoch,setConnectionRefreshEpoch]=useState(0);
   const [connectionRefreshBusy,setConnectionRefreshBusy]=useState(false);
   const config = vm.config;
@@ -153,8 +176,35 @@ export function ProviderManager({ vm,onChatHandoff }: { vm: ViewModel;onChatHand
         </div>
       </div>
 
+      {import.meta.env.VITE_KATOOS_AUTH_QA === "1" && vm.sessionStatus.loggedIn ? (
+        <AccountSessionRecoveryCard key={vm.sessionStatus.email ?? "existing-account"}
+          email={vm.sessionStatus.email ?? ""} requestEpoch={vm.accountRecoveryRequest}
+          needsRecovery={accountMesh.issue === "account"}
+          onRecovered={() => setConnectionRefreshEpoch(value => value + 1)} />
+      ) : null}
+      {onNavigate ? <AgentSyncOverview40 vm={vm} onNavigate={onNavigate} onSelectConnection={setActiveDetail} section="guide" /> : null}
+      <ConnectionCockpit vm={vm} connectedDevices={connectedDevices} selectedTile={visibleDetail} onSelect={setActiveDetail} onNavigate={onNavigate} />
+      {onNavigate ? <AgentSyncOverview40 vm={vm} onNavigate={onNavigate} onSelectConnection={setActiveDetail} section="summary" /> : null}
       <p className="connections-refresh-hint">{t("connections.refreshHint")}</p>
-      <div className="provider-route-wrap">
+      {vm.sessionStatus.loggedIn ? (
+        <div className="connections-device-section ks40-active-detail" id="ks40-devices"
+          tabIndex={-1} hidden={visibleDetail !== "devices"}>
+          <AccountDevicesCard refreshEpoch={connectionRefreshEpoch}
+            onRecoverSession={import.meta.env.VITE_KATOOS_AUTH_QA === "1" ? vm.openAccountSessionRecovery : undefined} />
+        </div>
+      ) : null}
+      {vm.sessionStatus.loggedIn ? (
+        <div className="connections-device-section ks40-active-detail" hidden={visibleDetail !== "mcp"}>
+          <RemoteMcpOwnerConsentCard key={vm.sessionStatus.email ?? "signed-in-owner"} refreshEpoch={connectionRefreshEpoch} />
+        </div>
+      ) : null}
+      {visibleDetail && ["devices", "mcp", "github"].includes(visibleDetail) && !vm.sessionStatus.loggedIn ? (
+        <p className="ks40-detail-login-hint" role="status">{copy.cockpitNeedsLogin}</p>
+      ) : null}
+
+      <details className="ks40-advanced-block">
+        <summary>{t("providers.routeTitle")}</summary>
+        <div className="provider-route-wrap">
         <span className="provider-route-title">{t("providers.routeTitle")}</span>
         <ol className="provider-route" aria-label={t("providers.routeAria")}>
           {priority.map((provider, index) => {
@@ -171,28 +221,31 @@ export function ProviderManager({ vm,onChatHandoff }: { vm: ViewModel;onChatHand
             );
           })}
         </ol>
-      </div>
+        </div>
+      </details>
 
-      <div className="provider-cards">
-        {vm.sessionStatus.loggedIn ? <MeshConnectionCard refreshEpoch={connectionRefreshEpoch} /> : null}
-        {vm.sessionStatus.loggedIn ? <RemoteMcpOwnerConsentCard key={vm.sessionStatus.email ?? "signed-in-owner"} refreshEpoch={connectionRefreshEpoch} /> : null}
+      <div className="provider-cards"
+        hidden={visibleDetail !== "github" && !cardProviders.some((provider) => provider === visibleDetail)}>
+        {vm.sessionStatus.loggedIn ? (
+          <GithubAppConnectionPanel key={vm.sessionStatus.email ?? "signed-in-account"}
+            variant="provider" hidden={visibleDetail !== "github"}
+            refreshEpoch={connectionRefreshEpoch} onChatHandoff={onChatHandoff} />
+        ) : null}
         {cardProviders.map((provider) => (
-          <Fragment key={provider}>
-            {provider === "local" && vm.sessionStatus.loggedIn ? (
-              <GithubAppConnectionPanel key={vm.sessionStatus.email ?? "signed-in-account"} variant="provider" refreshEpoch={connectionRefreshEpoch} onChatHandoff={onChatHandoff} />
-            ) : null}
-            <ProviderCard
-              provider={provider}
-              rank={priority.indexOf(provider)}
-              lastMovable={priority.length - 2}
-              status={vm.providerStatuses.find((entry) => entry.provider === provider)}
-              vm={vm}
-            />
-          </Fragment>
+          <ProviderCard key={provider}
+            provider={provider}
+            hidden={visibleDetail !== provider}
+            rank={priority.indexOf(provider)}
+            lastMovable={priority.length - 2}
+            status={vm.providerStatuses.find((entry) => entry.provider === provider)}
+            vm={vm}
+          />
         ))}
       </div>
 
-      <div className="provider-info-grid">
+      <details className="ks40-advanced-block ks40-policy-block">
+        <summary>{copy.cockpitAdvanced}</summary>
+        <div className="provider-info-grid">
         <div className="provider-policy-note">
           <ShieldCheck size={19} />
           <div>
@@ -240,6 +293,7 @@ export function ProviderManager({ vm,onChatHandoff }: { vm: ViewModel;onChatHand
           </ul>
         </div>
       ) : null}
+      </details>
     </section>
   );
 }
@@ -249,13 +303,15 @@ function ProviderCard({
   rank,
   lastMovable,
   status,
-  vm
+  vm,
+  hidden = false
 }: {
   provider: ProviderId;
   rank: number;
   lastMovable: number;
   status: ProviderStatus | undefined;
   vm: ViewModel;
+  hidden?: boolean;
 }) {
   const { t } = useT();
   const [loginCode, setLoginCode] = useState("");
@@ -272,7 +328,8 @@ function ProviderCard({
   const installGuide = safeHttpUrl(PROVIDER_INSTALL_GUIDES[provider]);
   const recheck = status ? nextRecheckAt(status) : null;
   const reason = status ? reasonKey(status.reason) : null;
-  const needsLogin = !isLocal && (display === "connect" || display === "reauth" || display === "disabled");
+  const cloudAction = cloudProviderAction(status, display);
+  const needsLogin = cloudAction === "connect";
 
   const openLoginPage = useCallback(async () => {
     if (!loginUrl) return;
@@ -295,7 +352,8 @@ function ProviderCard({
   }, [connecting]);
 
   return (
-    <article className={`provider-card provider-card-${provider} ${tone}`} aria-busy={Boolean(action)}>
+    <article className={`provider-card provider-card-${provider} ${tone}`} id={"ks40-provider-" + provider}
+      hidden={hidden} tabIndex={-1} aria-busy={Boolean(action)}>
       <header>
         <ProviderBrandMark provider={provider} size="card" />
         <div className="provider-card-title">
@@ -457,7 +515,7 @@ function ProviderCard({
         {!connecting && !(isLocal && !status?.installed) ? (
           <button
             className={needsLogin || isLocal ? "secondary" : "primary"}
-            disabled={Boolean(action) || !status?.installed}
+            disabled={Boolean(action) || (!isLocal && !cloudAction)}
             onClick={() => void vm.handleTestProvider(provider)}
             type="button"
           >
@@ -482,7 +540,12 @@ function ProviderCard({
   );
 }
 
-function LocalBrainInstaller({ vm }: { vm: ViewModel }) {
+type LocalBrainViewModel = Pick<ViewModel,
+  "localBrainStatus" | "localBrainProgress" | "localBrainBusy" |
+  "handleInstallLocalBrain" | "handleStartLocalBrain" | "handleStopLocalBrain" | "handleRemoveLocalBrain"
+>;
+
+export function LocalBrainInstaller({ vm }: { vm: LocalBrainViewModel }) {
   const { t } = useT();
   const brain = vm.localBrainStatus;
   const progress = vm.localBrainProgress;
@@ -513,7 +576,7 @@ function LocalBrainInstaller({ vm }: { vm: ViewModel }) {
       </div>
 
       <div className="local-brain-facts">
-        <span><strong>{sizeGb} GB</strong>{t("providers.localBrain.download")}</span>
+        <span><strong>{sizeGb} GB</strong>{t("providers.localBrain.modelSize")}</span>
         <span><strong>{brain?.quantization ?? "Q4_0"}</strong>{t("providers.localBrain.quantization")}</span>
         <span><strong>{ramText}</strong>{t(`providers.localBrain.fit.${fitKey}` as TKey)}</span>
       </div>
@@ -521,7 +584,7 @@ function LocalBrainInstaller({ vm }: { vm: ViewModel }) {
       {progress && busy === "install" ? (
         <div className="local-brain-progress" role="status" aria-live="polite">
           <div>
-            <span>{progress.label}</span>
+            <span>{progress.label}{isLocalArtifactPendingCheck(progress) ? " · " + t("providers.localBrain.verifying") : ""}</span>
             <strong>{percent == null ? "…" : `${percent.toFixed(0)}%`}</strong>
           </div>
           <div className="local-brain-progress-track" aria-hidden="true">
@@ -559,6 +622,8 @@ function LocalBrainInstaller({ vm }: { vm: ViewModel }) {
           </button>
         ) : null}
       </div>
+
+      <p className="local-brain-memory-note"><Info size={16} aria-hidden="true" /><span>{t("providers.localBrain.memoryNote")}</span></p>
 
       {brain?.supported === false ? (
         <span className="provider-field-error">{t("providers.localBrain.unsupported")}</span>

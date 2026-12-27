@@ -25,9 +25,23 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
 
+#[cfg(all(windows, feature = "ux4-mesh-qa"))]
+mod windows_qa_store;
+
+#[cfg(all(windows, feature = "ux4-mesh-qa"))]
+use windows_qa_store::entry as device_entry;
+
+#[cfg(not(all(windows, feature = "ux4-mesh-qa")))]
+fn device_entry(service: &str, account: &str) -> keyring::Result<Entry> {
+    Entry::new(service, account)
+}
+
+mod app_command_scope;
 #[cfg(all(target_os = "macos", feature = "stage4j-qa"))]
 mod app_instance;
 mod context_pack;
+mod startup_blocking;
+mod runner_worktree;
 mod desktop_widget;
 mod github_app_auth;
 mod local_brain;
@@ -81,6 +95,8 @@ mod mesh_relay_client;
 mod mesh_tailnet_qa;
 // Stage4AB.1 – internal, passive lease-state logic only. Deliberately has no
 // Tauri IPC/CLI, no long-lived socket, no runtime supervisor and no job grant.
+#[cfg(feature = "stage4j-qa")]
+mod mesh_account_control;
 #[cfg(feature = "stage4j-qa")]
 mod mesh_clock_gap_qa;
 #[cfg(feature = "stage4j-qa")]
@@ -138,10 +154,258 @@ fn mesh_connection_status() -> Result<serde_json::Value, String> {
     }
 }
 
+// Account devices are UI-visible in every build. Only the isolated private
+// beta compiles account-bound networking; other builds return a fixed denial.
+#[cfg(feature = "stage4j-qa")]
+fn mesh_account_connection_mode(
+    value: &str,
+) -> Result<mesh_live_supervisor_qa::runtime::account::ConnectionMode, String> {
+    use mesh_live_supervisor_qa::runtime::account::ConnectionMode;
+    match value {
+        "ask" => Ok(ConnectionMode::Ask),
+        "automatic" => Ok(ConnectionMode::Automatic),
+        _ => Err("MESH_ACCOUNT_INVALID_MODE".into()),
+    }
+}
+#[cfg(feature = "stage4j-qa")]
+fn mesh_account_json(value: impl serde::Serialize) -> Result<serde_json::Value, String> {
+    serde_json::to_value(value).map_err(|_| "MESH_ACCOUNT_STATE_UNAVAILABLE".into())
+}
+
+#[tauri::command]
+async fn mesh_account_network_get() -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(mesh_account_control::mesh_account_network_get().await?)
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_network_set_primary(
+    device_id: String,
+    expected_revision: u64,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_account_control::mesh_account_network_set_primary(device_id, expected_revision)
+                .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (device_id, expected_revision);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+fn mesh_account_connection_status() -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_connection_status()?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_connection_resume() -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_connection_resume().await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_connection_start(
+    peer_device_id: String,
+    peer_fingerprint: String,
+    expected_revision: u64,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        let mode = mesh_account_connection_mode(&mode)?;
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_connection_start(
+                peer_device_id,
+                peer_fingerprint,
+                expected_revision,
+                mode,
+            )
+            .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (peer_device_id, peer_fingerprint, expected_revision, mode);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_connection_stop(peer_device_id: String) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_connection_stop(peer_device_id)
+                .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (peer_device_id,);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_connection_set_mode(
+    peer_device_id: String,
+    peer_fingerprint: String,
+    expected_revision: u64,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        let mode = mesh_account_connection_mode(&mode)?;
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_connection_set_mode(
+                peer_device_id,
+                peer_fingerprint,
+                expected_revision,
+                mode,
+            )
+            .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (peer_device_id, peer_fingerprint, expected_revision, mode);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_peer_revoke(
+    peer_device_id: String,
+    peer_fingerprint: String,
+    expected_revision: u64,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_peer_revoke(
+                peer_device_id,
+                peer_fingerprint,
+                expected_revision,
+            )
+            .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (peer_device_id, peer_fingerprint, expected_revision);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_peer_review(
+    peer_device_id: String,
+    peer_fingerprint: String,
+    expected_revision: u64,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_peer_review(
+                peer_device_id,
+                peer_fingerprint,
+                expected_revision,
+            )
+            .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (peer_device_id, peer_fingerprint, expected_revision);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+async fn mesh_account_peer_approve(
+    review_id: String,
+    peer_device_id: String,
+    peer_fingerprint: String,
+    expected_revision: u64,
+    comparison_code: String,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        let mode = mesh_account_connection_mode(&mode)?;
+        mesh_account_json(
+            mesh_live_supervisor_qa::runtime::account::mesh_account_peer_approve(
+                review_id,
+                peer_device_id,
+                peer_fingerprint,
+                expected_revision,
+                comparison_code,
+                mode,
+            )
+            .await?,
+        )
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (
+            review_id,
+            peer_device_id,
+            peer_fingerprint,
+            expected_revision,
+            comparison_code,
+            mode,
+        );
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
+#[tauri::command]
+fn mesh_account_peer_cancel_review(review_id: String) -> Result<(), String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        mesh_live_supervisor_qa::runtime::account::mesh_account_peer_cancel_review(review_id)
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (review_id,);
+        Err("MESH_ACCOUNT_NOT_CONFIGURED".into())
+    }
+}
+
 #[cfg(feature = "stage4j-qa")]
 mod remote_mcp_owner_review;
 #[cfg(feature = "stage4j-qa")]
 mod remote_mcp_relay;
+#[cfg(feature = "stage4j-qa")]
+mod remote_mcp_terminal;
 
 #[tauri::command]
 async fn remote_mcp_owner_snapshot() -> Result<serde_json::Value, String> {
@@ -158,12 +422,14 @@ async fn remote_mcp_owner_snapshot() -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn remote_mcp_owner_request_client(
     include_git_status: Option<bool>,
+    include_terminal_profiles: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
         serde_json::to_value(
             remote_mcp_owner_review::remote_mcp_owner_request_client(
                 include_git_status.unwrap_or(false),
+                include_terminal_profiles.unwrap_or(false),
             )
             .await?,
         )
@@ -171,7 +437,7 @@ async fn remote_mcp_owner_request_client(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = include_git_status;
+        let _ = (include_git_status, include_terminal_profiles);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -234,6 +500,38 @@ fn remote_mcp_owner_cancel_review(review_id: String) -> Result<(), String> {
     }
 }
 #[tauri::command]
+async fn remote_mcp_terminal_prepare(
+    project_id: String,
+    factor_id: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        serde_json::to_value(remote_mcp_terminal::prepare(project_id, factor_id).await?)
+            .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (project_id, factor_id);
+        Err("REMOTE_MCP_NOT_CONFIGURED".into())
+    }
+}
+#[tauri::command]
+async fn remote_mcp_terminal_confirm(
+    review_id: String,
+    code: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        serde_json::to_value(remote_mcp_terminal::confirm(review_id, code).await?)
+            .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (review_id, code);
+        Err("REMOTE_MCP_NOT_CONFIGURED".into())
+    }
+}
+#[tauri::command]
 async fn remote_mcp_relay_projects() -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
@@ -247,17 +545,22 @@ async fn remote_mcp_relay_projects() -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn remote_mcp_relay_start(
     project_ids: Option<Vec<String>>,
+    allow_terminal_profiles: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
         serde_json::to_value(
-            remote_mcp_relay::remote_mcp_relay_start(project_ids.unwrap_or_default()).await?,
+            remote_mcp_relay::remote_mcp_relay_start(
+                project_ids.unwrap_or_default(),
+                allow_terminal_profiles.unwrap_or(false),
+            )
+            .await?,
         )
         .map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = project_ids;
+        let _ = (project_ids, allow_terminal_profiles);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -406,13 +709,15 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync";
 #[cfg(all(feature = "github-login-qa", not(feature = "katoos-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.github.login.qa";
-#[cfg(all(feature = "katoos-auth-qa", not(feature = "stage3x-qa")))]
+#[cfg(feature = "ux4-auth-qa")]
+const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.ux4.qa";
+#[cfg(all(feature = "katoos-auth-qa", not(feature = "stage3x-qa"), not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.auth.qa";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa")))]
+#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa"), not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage3x.qa";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa")))]
+#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa"), not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage35.qa";
-#[cfg(feature = "stage4j-qa")]
+#[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage4j.qa";
 const KEYCHAIN_ACCOUNT: &str = "mistral-api-key";
 const MCP_CONNECTOR_ACCOUNT: &str = "mcp-connector-token";
@@ -420,13 +725,15 @@ const SUPABASE_SESSION_ACCOUNT: &str = "supabase-refresh-token";
 const USER_AGENT: &str = "KatoSync/1.0.1";
 #[cfg(not(feature = "github-login-qa"))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.sync";
-#[cfg(all(feature = "github-login-qa", not(feature = "stage3x-qa")))]
+#[cfg(feature = "ux4-auth-qa")]
+const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.ux4.qa.sync";
+#[cfg(all(feature = "github-login-qa", not(feature = "stage3x-qa"), not(feature = "ux4-auth-qa")))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.github.login.qa.sync";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa")))]
+#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa"), not(feature = "ux4-auth-qa")))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage3x.sync";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa")))]
+#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa"), not(feature = "ux4-auth-qa")))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage35.sync";
-#[cfg(feature = "stage4j-qa")]
+#[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage4j.sync";
 // KATOOS canonical issuer on explicit, isolated QA feature only. Never silently
 // migrate or reinterpret existing KatoSync tenants/sessions on stable builds.
@@ -449,11 +756,39 @@ static SUPABASE_LOGOUT_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SUPABASE_SESSION_REVISION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
+// Short synchronous fence shared by epoch advancement and identity publication.
+// Never hold it while awaiting I/O or invalidating runtime subsystems.
+static SUPABASE_OWNER_PUBLICATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+pub(crate) fn native_owner_publication_lock() -> &'static Mutex<()> {
+    SUPABASE_OWNER_PUBLICATION_LOCK.get_or_init(|| Mutex::new(()))
+}
 pub(crate) fn native_owner_session_generation() -> u64 {
     SUPABASE_SESSION_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 pub(crate) fn invalidate_native_owner_session() {
-    SUPABASE_SESSION_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    {
+        let _publication = native_owner_publication_lock()
+            .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        SUPABASE_SESSION_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    invalidate_native_owner_channels();
+}
+fn begin_native_owner_logout(expected_generation: u64) -> Result<(), String> {
+    {
+        let _publication = native_owner_publication_lock()
+            .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if expected_generation != native_owner_session_generation()
+            || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err("KATOOS_SESSION_CHANGED".into());
+        }
+        SUPABASE_LOGOUT_PENDING.store(true, std::sync::atomic::Ordering::Release);
+        SUPABASE_SESSION_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    invalidate_native_owner_channels();
+    Ok(())
+}
+fn invalidate_native_owner_channels() {
     #[cfg(feature = "stage4j-qa")]
     mesh_live_supervisor_qa::runtime::invalidate_owner_session();
     #[cfg(feature = "stage4j-qa")]
@@ -832,7 +1167,7 @@ pub fn run() {
                 );
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(app_command_scope::guard(tauri::generate_handler![
             desktop_widget::desktop_widget_show,
             desktop_widget::desktop_widget_hide,
             desktop_widget::desktop_widget_drag,
@@ -926,11 +1261,24 @@ pub fn run() {
             mesh_connection_start,
             mesh_connection_stop,
             mesh_connection_status,
+            mesh_account_network_get,
+            mesh_account_network_set_primary,
+            mesh_account_connection_status,
+            mesh_account_connection_resume,
+            mesh_account_connection_start,
+            mesh_account_connection_stop,
+            mesh_account_connection_set_mode,
+            mesh_account_peer_revoke,
+            mesh_account_peer_review,
+            mesh_account_peer_approve,
+            mesh_account_peer_cancel_review,
             remote_mcp_owner_snapshot,
             remote_mcp_owner_request_client,
             remote_mcp_owner_prepare_decision,
             remote_mcp_owner_confirm_decision,
             remote_mcp_owner_cancel_review,
+            remote_mcp_terminal_prepare,
+            remote_mcp_terminal_confirm,
             remote_mcp_owner_device_snapshot,
             remote_mcp_owner_prepare_device_decision,
             remote_mcp_owner_confirm_device_decision,
@@ -999,7 +1347,7 @@ pub fn run() {
             remove_local_brain_model_version,
             test_provider,
             quit_app
-        ])
+        ]))
         .setup(|app| {
             let _ = app.path().app_data_dir().map(fs::create_dir_all);
             Ok(())
@@ -1049,20 +1397,44 @@ fn open_provider_login_url_inner(
     let url = provider_manager::official_login_url(provider, raw_url)
         .ok_or_else(|| "Keine gültige offizielle Provider-Anmelde-URL.".to_string())?;
 
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(&url).status();
-    #[cfg(target_os = "windows")]
-    let status = Command::new("explorer.exe").arg(&url).status();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = Command::new("xdg-open").arg(&url).status();
-
-    let status =
-        status.map_err(|e| format!("Standardbrowser konnte nicht gestartet werden: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Standardbrowser konnte die Anmeldeseite nicht öffnen.".to_string())
+    #[cfg(windows)]
+    {
+        use windows::{
+            core::{w, HSTRING, PCWSTR},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        // SAFETY: the validated HTTPS URI and verb are NUL-terminated and live
+        // through the call. No shell command, extra parameters or working directory.
+        let uri = HSTRING::from(url.as_str());
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &uri,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize > 32 {
+            return Ok(());
+        }
     }
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        let browser = "open";
+        #[cfg(not(target_os = "macos"))]
+        let browser = "xdg-open";
+        let status = Command::new(browser)
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("Standardbrowser konnte nicht gestartet werden: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+    Err("Standardbrowser konnte die Anmeldeseite nicht öffnen.".to_string())
 }
 
 /// Öffnet nur eine bereits validierte offizielle Login-URL im Betriebssystem-Browser.
@@ -1367,13 +1739,17 @@ async fn login_supabase(email: String, password: String) -> Result<SupabaseSessi
     }
     let generation = native_owner_session_generation();
     let _session_guard = supabase_session_transition_lock().lock().await;
-    if generation != native_owner_session_generation() {
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("KATOOS_SESSION_CHANGED".into());
     }
     let session = supabase_password_login(email_trim, &password)
         .await
         .map_err(error_to_string)?;
-    if generation != native_owner_session_generation() {
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("KATOOS_SESSION_CHANGED".into());
     }
     if !cfg!(feature = "katoos-auth-qa") || existing_email.is_none() {
@@ -1446,7 +1822,9 @@ async fn renew_katoos_qa_session(
     // started earlier may overwrite the newly signed-in device session.
     let generation = native_owner_session_generation();
     let _session_guard = supabase_session_transition_lock().lock().await;
-    if generation != native_owner_session_generation() {
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("KATOOS_SESSION_CHANGED".into());
     }
     let session = tokio::time::timeout(
@@ -1493,7 +1871,9 @@ async fn renew_katoos_qa_session(
     }
     // Store only AFTER live issuer verification. No GitHub logout/purge and no
     // token sent back to the frontend. Failed logins preserve the existing session.
-    if generation != native_owner_session_generation() {
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("KATOOS_SESSION_CHANGED".into());
     }
     save_supabase_refresh_token(&new_refresh)
@@ -1526,10 +1906,21 @@ async fn signup_supabase(email: String, password: String) -> Result<SupabaseSess
     if email_trim.is_empty() || password.trim().len() < 6 {
         return Err("Bitte E-Mail und ein Passwort mit mindestens 6 Zeichen angeben.".to_string());
     }
-    github_app_auth::on_katosync_account_switch();
+    let generation = native_owner_session_generation();
+    let _session_guard = supabase_session_transition_lock().lock().await;
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("KATOOS_SESSION_CHANGED".into());
+    }
     let result = supabase_signup(email_trim, &password)
         .await
         .map_err(error_to_string)?;
+    if generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("KATOOS_SESSION_CHANGED".into());
+    }
     let resolved_email = result
         .user
         .and_then(|user| user.email)
@@ -1537,6 +1928,8 @@ async fn signup_supabase(email: String, password: String) -> Result<SupabaseSess
         .unwrap_or_else(|| email_trim.to_string());
 
     if let (Some(access), Some(refresh)) = (result.access_token, result.refresh_token) {
+        // Only a successful new session changes the active account.
+        github_app_auth::on_katosync_account_switch();
         // Projekt ohne E-Mail-Bestaetigung: direkt angemeldet.
         save_supabase_refresh_token(&refresh).map_err(error_to_string)?;
         cache_supabase_access_token(Some(access));
@@ -1563,7 +1956,20 @@ fn locally_resumable_session(email: Option<&str>, refresh_token: Option<&str>) -
 }
 
 #[tauri::command]
-fn supabase_session_status() -> Result<SupabaseSessionStatus, String> {
+async fn supabase_session_status() -> Result<SupabaseSessionStatus, String> {
+    // macOS can wait for an explicit Keychain decision here. Never block the
+    // native event loop: the window and permission prompt must remain usable.
+    let generation = native_owner_session_generation();
+    let session = startup_blocking::read_guarded(supabase_session_status_inner, move || {
+        generation == native_owner_session_generation()
+            && !SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    })
+    .await?;
+    // A logout/account transition during the OS prompt invalidates the result.
+    Ok(session.unwrap_or(SupabaseSessionStatus { logged_in: false, email: None }))
+}
+
+fn supabase_session_status_inner() -> SupabaseSessionStatus {
     let email = read_supabase_session_email();
     // Keep an existing offline-capable cached login usable, but never accept
     // a stale email marker when the corresponding keychain token is absent.
@@ -1573,10 +1979,10 @@ fn supabase_session_status() -> Result<SupabaseSessionStatus, String> {
     if let Some(ref mut token) = refresh {
         zeroize::Zeroize::zeroize(token);
     }
-    Ok(SupabaseSessionStatus {
+    SupabaseSessionStatus {
         logged_in,
         email: if logged_in { email } else { None },
-    })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1612,10 +2018,9 @@ async fn verified_katoos_identity_badge() -> Result<KatoosIdentityBadge, String>
 
 #[tauri::command]
 async fn logout_supabase() -> Result<SupabaseSessionStatus, String> {
-    SUPABASE_LOGOUT_PENDING.store(true, std::sync::atomic::Ordering::Release);
     // Fence pending native operations immediately, then serialize credential
     // deletion with any in-flight refresh/MFA/password exchange.
-    invalidate_native_owner_session();
+    begin_native_owner_logout(native_owner_session_generation())?;
     let _session_guard = supabase_session_transition_lock().lock().await;
     github_app_auth::purge_local_credentials();
     if let Ok(entry) = supabase_session_keychain_entry() {
@@ -2167,6 +2572,7 @@ async fn cloud_profile_logout(
     password: Option<String>,
     force: bool,
 ) -> Result<CloudProfileLogoutResult, String> {
+    let generation = native_owner_session_generation();
     if !force {
         let (api_key, connector_token) = collect_local_secrets();
         let has_local = !api_key.trim().is_empty() || !connector_token.trim().is_empty();
@@ -2192,7 +2598,12 @@ async fn cloud_profile_logout(
             }
         }
     }
-    wipe_local_account_data().map_err(error_to_string)?;
+    // Do not wipe a different account if it changed while the backup was pending.
+    begin_native_owner_logout(generation)?;
+    let _session_guard = supabase_session_transition_lock().lock().await;
+    let wiped = wipe_local_account_data();
+    SUPABASE_LOGOUT_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    wiped.map_err(error_to_string)?;
     Ok(CloudProfileLogoutResult {
         status: "logged_out".to_string(),
     })
@@ -2476,6 +2887,10 @@ pub struct CodexRunResult {
 }
 
 fn codex_bin() -> String {
+    #[cfg(windows)]
+    if let Some(cli) = provider_manager::windows_codex_cli() {
+        return cli.to_string_lossy().into_owned();
+    }
     if Path::new(CODEX_BIN).exists() {
         CODEX_BIN.to_string()
     } else {
@@ -3452,29 +3867,7 @@ async fn run_codex_task(
     // Datei-Modus erlaubt einen unsauberen Baum -> pre-existierende fremde Aenderungen merken,
     // damit der spaetere "ausserhalb geschrieben"-Check sie NICHT als Codex-Verstoss wertet.
     let pre_dirty: std::collections::HashSet<String> = if file_mode {
-        git_capture_raw(
-            &repo_path,
-            &[
-                "-c",
-                "core.quotepath=false",
-                "status",
-                "--porcelain",
-                "-z",
-                "--",
-                ":!.katosync",
-                ":!KatoContext",
-            ],
-        )
-        .unwrap_or_default()
-        .split(|b| *b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            String::from_utf8_lossy(s)
-                .chars()
-                .skip(3)
-                .collect::<String>()
-        })
-        .collect()
+        runner_worktree::worktree_paths(&repo_path)?.into_iter().collect()
     } else {
         std::collections::HashSet::new()
     };
@@ -3765,61 +4158,33 @@ async fn run_codex_task(
         }
     }
 
-    // Datei-Modus: den Ergebnis-Ordner FORCE-adden, falls ihn eine .gitignore/exclude-Regel
-    // ignorieren wuerde -> sonst waere der Diff leer und der Lauf gaelte faelschlich als
-    // "Codex hat keine Ergebnisdatei erzeugt", obwohl die Dateien geschrieben wurden.
-    if file_mode {
-        let _ = git_capture(&repo_path, &["add", "-f", "--", &result_rel]);
-    }
-    // Run-Ordner (.katosync) bewusst NICHT mitcommitten -> bleibt lokaler Audit-Trail,
-    // die "geaenderte Dateien"-Liste zeigt nur die echten Aenderungen.
-    let _ = git_capture(
-        &repo_path,
-        &["add", "-A", "--", ":!.katosync", ":!KatoContext"],
-    );
-    // -z + core.quotepath=false: NUL-getrennte, UNescapte UTF-8-Pfade. Ohne das quotet git
-    // Umlaut-Namen (z.B. "Lebenslauf_Mueller.md" mit Ue) mit fuehrendem '"' -> der starts_with-
-    // Scope-Check unten wuerde sie faelschlich als "ausserhalb" werten und den Lauf verwerfen.
-    let changed_files: Vec<String> = git_capture_raw(
-        &repo_path,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--cached",
-            "-z",
-            "--name-only",
-        ],
-    )
-    .unwrap_or_default()
-    .split(|b| *b == 0)
-    .filter(|s| !s.is_empty())
-    .map(|s| String::from_utf8_lossy(s).to_string())
-    .collect();
-
-    // Datei-Modus: Codex darf nur in den Ergebnis-Ordner geschrieben haben. Aenderungen
-    // ausserhalb -> Lauf verwerfen (kein blindes Mergen ins Projekt).
-    if file_mode && codex_error.is_none() {
-        // Mit abschliessendem '/' vergleichen, sonst wuerde ein Geschwister-Ordner wie
-        // "KatoResults/task-<slug>-x/" den starts_with-Check faelschlich bestehen.
-        let scope_prefix = format!("{result_rel}/");
-        let out_of_scope: Vec<&str> = changed_files
-            .iter()
-            .filter(|f| !f.starts_with(&scope_prefix) && !pre_dirty.contains(f.as_str()))
-            .map(|f| f.as_str())
-            .collect();
-        if !out_of_scope.is_empty() {
-            codex_error = Some(format!(
-                "Datei-Modus: {runner_label} hat ausserhalb von {result_rel}/ geschrieben ({}). Lauf verworfen.",
-                out_of_scope.join(", ")
-            ));
-            let _ = git_capture(&repo_path, &["reset", "--hard"]);
-            let _ = git_capture(
-                &repo_path,
-                &["clean", "-fd", "-e", ".katosync", "-e", "KatoContext"],
-            );
+    let changed_files: Vec<String> = if file_mode {
+        match runner_worktree::stage_file_results(
+            &repo_path, &result_rel, &pre_dirty, codex_error.is_none(),
+        ) {
+            Ok(paths) => paths,
+            Err(error) => {
+                if codex_error.is_none() { codex_error = Some(error); }
+                Vec::new()
+            }
         }
-    }
+    } else {
+        // Coding-Modus behaelt seinen bisherigen Commit-Scope. Datei-Modus
+        // staged und committed ausschliesslich den konkreten Ergebnisordner.
+        let _ = git_capture(
+            &repo_path,
+            &["add", "-A", "--", ":!.katosync", ":!KatoContext"],
+        );
+        git_capture_raw(
+            &repo_path,
+            &["-c", "core.quotepath=false", "diff", "--cached", "-z", "--name-only"],
+        )
+        .unwrap_or_default()
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).to_string())
+        .collect()
+    };
 
     let result_summary = fs::read_to_string(&output_path)
         .unwrap_or_default()
@@ -3829,10 +4194,12 @@ async fn run_codex_task(
     // Defensiv: KatoContext/.katosync NIE mitcommitten (auch im Coding-Modus, der keinen Scope-Check
     // hat) - selbst wenn ein autonomer Runner sie vorab gestaged hat; der ":!"-add oben entfernt
     // bereits Gestagetes nicht.
-    let _ = git_capture(
-        &repo_path,
-        &["reset", "-q", "--", "KatoContext", ".katosync"],
-    );
+    if !file_mode {
+        let _ = git_capture(
+            &repo_path,
+            &["reset", "-q", "--", "KatoContext", ".katosync"],
+        );
+    }
     let mut commit: Option<String> = None;
     if codex_error.is_none() && !changed_files.is_empty() {
         let msg = format!(
@@ -3840,9 +4207,15 @@ async fn run_codex_task(
             req.title.replace('\n', " "),
             task_id
         );
-        match git_capture(&repo_path, &["commit", "-m", &msg]) {
-            Ok(_) => commit = git_capture(&repo_path, &["rev-parse", "HEAD"]).ok(),
-            Err(e) => codex_error = Some(format!("Commit fehlgeschlagen: {e}")),
+        let committed = if file_mode {
+            runner_worktree::commit_file_results(&repo_path, &result_rel, &msg)
+        } else {
+            git_capture(&repo_path, &["commit", "-m", &msg])
+                .and_then(|_| git_capture(&repo_path, &["rev-parse", "HEAD"]))
+        };
+        match committed {
+            Ok(head) => commit = Some(head),
+            Err(error) => codex_error = Some(format!("Commit fehlgeschlagen: {error}")),
         }
     }
     // Datei-Modus: ohne erzeugte Ergebnisdatei (kein Commit) gilt der Lauf nicht als erfolgreich.
@@ -3850,6 +4223,9 @@ async fn run_codex_task(
         codex_error = Some(format!(
             "Datei-Modus: {runner_label} hat keine Ergebnisdatei erzeugt."
         ));
+    }
+    if let Some(error) = codex_error.as_mut() {
+        error.push_str(" Keine automatische Bereinigung. Bitte Arbeitsordner und Aufgaben-Branch prüfen, bevor der Lauf erneut gestartet wird.");
     }
     let final_status = if codex_error.is_none() {
         "completed"
@@ -4008,36 +4384,15 @@ async fn run_codex_task(
         }
     }
 
-    // Datei-Modus + Fehlschlag (kein Commit): evtl. von Codex geschriebene Teil-Dateien NICHT
-    // mit auf den Default-Branch nehmen. Sonst bliebe der Arbeitsbaum dauerhaft schmutzig und
-    // jeder weitere Lauf scheiterte am sauberer-Baum-Check. Auf den Ausgangszustand zuruecksetzen.
-    if file_mode && commit.is_none() {
-        let _ = git_capture(&repo_path, &["reset", "--hard"]);
-        let _ = git_capture(
-            &repo_path,
-            &["clean", "-fd", "-e", ".katosync", "-e", "KatoContext"],
-        );
-    }
-    // Zurueck auf den Default-Branch -> Arbeitskopie bleibt sauber; Codex-Aenderungen leben auf dem Branch.
-    let _ = git_capture(&repo_path, &["checkout", &default_branch]);
-    if file_mode && commit.is_some() {
-        // Datei-Modus: Ergebnis in den Default-Branch mergen, damit es lokal im Ordner sichtbar ist
-        // (kein GitHub-Push). Branch NUR loeschen, wenn der Merge wirklich gelang -> sonst ginge
-        // der Ergebnis-Commit durch das force-Delete (-D) verloren.
-        match git_capture(&repo_path, &["merge", "--ff-only", &branch]) {
-            Ok(_) => {
-                let _ = git_capture(&repo_path, &["branch", "-D", &branch]);
-            }
-            Err(e) => {
-                let _ = write_log(
-                    "codex",
-                    &format!("Datei-Modus: ff-only-Merge fehlgeschlagen, Branch {branch} bleibt erhalten: {e}"),
-                );
-            }
-        }
-    } else if commit.is_none() {
-        // Fehlgeschlagener Lauf ohne Commit -> leeren Codex-Branch wieder entfernen.
-        let _ = git_capture(&repo_path, &["branch", "-D", &branch]);
+    // Fehlgeschlagene Laeufe behalten Arbeitsbaum, Index und Branches zur Pruefung.
+    // Auch ein Kindprozess kann Commits erzeugt haben, obwohl commit hier None ist.
+    if let Err(error) = runner_worktree::finish_worktree(
+        &repo_path, &default_branch, &branch, file_mode, commit.as_deref(),
+        final_status == "completed",
+    ) {
+        let _ = write_log("codex", &format!(
+            "Arbeitsordner-Nachbearbeitung nicht abgeschlossen; Branch {branch} bleibt zur Prüfung erhalten: {error}"
+        ));
     }
 
     let _ = write_log(
@@ -5735,7 +6090,9 @@ fn app_support_dir() -> Result<PathBuf> {
     let dir = dirs::data_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| anyhow!("Home-Verzeichnis nicht gefunden"))?
-        .join(if cfg!(feature = "stage4j-qa") {
+        .join(if cfg!(feature = "ux4-auth-qa") {
+            "KatoSync UX4 KATOOS Auth QA"
+        } else if cfg!(feature = "stage4j-qa") {
             "KatoSync Mesh QA Stage4J"
         } else if cfg!(feature = "stage35-qa") {
             "KatoSync Mesh QA Stage35"
@@ -5761,7 +6118,9 @@ fn logs_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Home-Verzeichnis nicht gefunden"))?
         .join("Library")
         .join("Logs")
-        .join(if cfg!(feature = "stage4j-qa") {
+        .join(if cfg!(feature = "ux4-auth-qa") {
+            "KatoSync UX4 KATOOS Auth QA"
+        } else if cfg!(feature = "stage4j-qa") {
             "KatoSync Mesh QA Stage4J"
         } else if cfg!(feature = "stage35-qa") {
             "KatoSync Mesh QA Stage35"
@@ -5835,7 +6194,7 @@ fn sync_report_summary(report: &SyncReport) -> String {
 }
 
 fn keychain_entry() -> Result<Entry> {
-    Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(Into::into)
+    device_entry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(Into::into)
 }
 
 fn load_api_key() -> Result<String> {
@@ -5886,7 +6245,7 @@ fn remove_api_key_marker() -> Result<()> {
 }
 
 fn mcp_connector_keychain_entry() -> Result<Entry> {
-    Entry::new(KEYCHAIN_SERVICE, MCP_CONNECTOR_ACCOUNT).map_err(Into::into)
+    device_entry(KEYCHAIN_SERVICE, MCP_CONNECTOR_ACCOUNT).map_err(Into::into)
 }
 
 fn load_mcp_connector_token() -> Result<String> {
@@ -5972,7 +6331,7 @@ struct SupabaseSignupResponse {
 }
 
 fn supabase_session_keychain_entry() -> Result<Entry> {
-    Entry::new(KEYCHAIN_SERVICE, SUPABASE_SESSION_ACCOUNT).map_err(Into::into)
+    device_entry(KEYCHAIN_SERVICE, SUPABASE_SESSION_ACCOUNT).map_err(Into::into)
 }
 
 fn supabase_access_token_cache() -> &'static Mutex<Option<String>> {
@@ -6166,10 +6525,12 @@ async fn ensure_supabase_access_token() -> Result<String> {
     if SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire) {
         return Err(anyhow!("KATOOS_SESSION_CHANGED"));
     }
-    if let Some(token) = cached_supabase_access_token() {
-        return Ok(token);
-    }
+    // A login may already have advanced the owner epoch while persisting its
+    // new credential. Wait for that transition before taking any token snapshot.
     let _session_guard = supabase_session_transition_lock().lock().await;
+    if SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(anyhow!("KATOOS_SESSION_CHANGED"));
+    }
     if let Some(token) = cached_supabase_access_token() {
         return Ok(token);
     }
@@ -6238,8 +6599,13 @@ mod mesh_session_rotation_tests {
 // After issuer 401: only replace a rejected token if it is STILL the active
 // cache value. A second caller may already have refreshed it while we waited.
 // Never wipe a newer token; also never use a revoked grant twice concurrently.
-async fn replace_rejected_supabase_access_token(rejected: &str) -> Result<String> {
+async fn replace_rejected_supabase_access_token(rejected: &str, expected_generation: u64) -> Result<String> {
     let _session_guard = supabase_session_transition_lock().lock().await;
+    if expected_generation != native_owner_session_generation()
+        || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(anyhow!("KATOOS_SESSION_CHANGED"));
+    }
     if let Some(current) = cached_supabase_access_token() {
         if current != rejected {
             return Ok(current);

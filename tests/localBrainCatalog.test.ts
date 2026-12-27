@@ -4,6 +4,7 @@ import test from "node:test";
 import manifest from "../src/lib/localBrainManifest.json" with { type: "json" };
 import {
   GEMMA_4_E4B_IT_Q4,
+  isLocalArtifactPendingCheck,
   localBrainDownloadGb,
   localBrainFit,
   localBrainProviderConfig,
@@ -23,6 +24,16 @@ test("Gemma 4 E4B Q4 is the recommended first Local Brain", () => {
   assert.equal(model.license, "Apache-2.0");
   assert.equal(model.textArtifact.sha256.length, 64);
   assert.equal(localBrainDownloadGb(model), 4.59);
+});
+
+test("a full artifact enters verification before installation succeeds", () => {
+  const event = { phase: "model", downloadedBytes: 500, totalBytes: 500, percent: 100, label: "Gemma" };
+  assert.equal(isLocalArtifactPendingCheck(event), true);
+  assert.equal(isLocalArtifactPendingCheck({ ...event, phase: "vision" }), true);
+  assert.equal(isLocalArtifactPendingCheck({ ...event, downloadedBytes: 499 }), false);
+  assert.equal(isLocalArtifactPendingCheck({ ...event, phase: "verify" }), false);
+  assert.equal(isLocalArtifactPendingCheck({ ...event, totalBytes: null }), false);
+  assert.equal(isLocalArtifactPendingCheck(null), false);
 });
 
 test("16 GB class machines are the preferred target", () => {

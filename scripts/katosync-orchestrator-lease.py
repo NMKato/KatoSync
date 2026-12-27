@@ -6,25 +6,38 @@ Der per Remote Desktop Commander angebundene Orchestrator ruft dieses Skript str
 (argv, keine Shell). Es schreibt nur:
   - <control>/remote-orchestrator.json  (Lease/Heartbeat, Schema 1, Modus 0600, atomar)
   - <control>/rdc-fallback/<item>.json  (claim/release eines wartenden Router-Jobs)
+  - <control>/.orchestrator-lease.lock (persistente, kooperative CLI-Sperre)
 
-`claim` setzt einen wartenden Router-Job auf `orchestrator_active`. Der Provider-Health-Scheduler
-nimmt nur `waiting`/`provider_ready` wieder auf - damit gibt es nach der Uebergabe genau einen
-Writer. `release` gibt den Job wieder frei (oder schliesst ihn ab). Tokens/Prompts werden nie gelesen.
+`claim` setzt einen wartenden Router-Job auf `orchestrator_active` und liefert eine eindeutige
+Versuchskennung. `release` verlangt diese Kennung, den Owner und eine gueltige Job-Lease.
+Die Sperre serialisiert nur diese CLI; externe Scheduler/Projekt-Writer sind damit nicht
+vollstaendig eingehegt. Credentials/Prompts werden nie gelesen.
 """
 import argparse
+import errno
 import json
 import os
 import pathlib
 import re
+import stat
 import sys
 import tempfile
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 SCHEMA = 1
 MIN_LEASE, MAX_LEASE, DEFAULT_LEASE = 30, 1800, 300
 HEARTBEAT_FRESH = 300
 MAX_TEXT = 160
 MAX_FILE = 64 * 1024
+LOCK_TIMEOUT = 5
 ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 OPEN = {"waiting", "provider_ready", "retry_wait"}
 
@@ -100,6 +113,47 @@ def control_root(args):
     if not root.is_dir():
         fail("control root does not exist")
     return root.resolve()
+
+
+@contextmanager
+def control_lock(root):
+    """Serialisiert CLI-RMW; persistente Datei nie unlinken (sonst getrennte Lock-Inodes)."""
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(root / ".orchestrator-lease.lock", flags, 0o600)
+    except OSError:
+        fail("cannot open control lock", 10)
+    with os.fdopen(fd, "r+b", buffering=0) as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fail("control lock is not a regular file", 10)
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
+        elif os.fstat(fd).st_size == 0:
+            # Windows locks a byte range, POSIX locks the open file description.
+            handle.write(b"0")
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    fail("cannot acquire control lock", 10)
+                if time.monotonic() >= deadline:
+                    fail("control lock is busy; retry later", 10)
+                time.sleep(0.025)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def lease_state(lease, at):
@@ -209,24 +263,39 @@ def cmd_claim(args, root):
     item.update({
         "status": "orchestrator_active",
         "leaseOwner": args.session,
+        "leaseAttemptId": uuid.uuid4().hex,
         "leaseExpiresAt": iso(at + timedelta(seconds=seconds)),
         "updatedAt": iso(at),
     })
     write_json(path, item)
     heartbeat(args, root, state="working", job=item.get("id"))
-    print(f"claimed {item.get('id')}")
+    print(json.dumps({
+        "itemId": item.get("id"),
+        "sessionId": args.session,
+        "leaseAttemptId": item["leaseAttemptId"],
+        "leaseExpiresAt": item["leaseExpiresAt"],
+    }))
 
 
 def cmd_release(args, root):
     path, item = find_item(root, args.item)
     at = now()
     expires = parse(item.get("leaseExpiresAt"))
-    owned = item.get("leaseOwner") == args.session
-    expired = args.if_expired and (expires is None or at >= expires)
-    if item.get("status") != "orchestrator_active" or not (owned or expired):
-        fail("item is not claimed by this session (use --if-expired for stale leases)", 8)
+    if item.get("status") != "orchestrator_active":
+        fail("item is not active", 8)
+    if args.if_expired:
+        if args.status != "waiting":
+            fail("--if-expired only permits --status waiting; it cannot report an outcome", 8)
+        if expires is None or at < expires:
+            fail("item has no verifiably expired lease", 8)
+    else:
+        if not args.attempt or args.attempt != item.get("leaseAttemptId"):
+            fail("matching --attempt is required; legacy claims need expiry recovery", 8)
+        if item.get("leaseOwner") != args.session or expires is None or at >= expires:
+            fail("owner and unexpired job lease are required", 8)
     previous_owner = item.get("leaseOwner")
     item.pop("leaseOwner", None)
+    item.pop("leaseAttemptId", None)
     item.pop("leaseExpiresAt", None)
     item.update({"status": args.status, "updatedAt": iso(at)})
     if args.status == "completed":
@@ -238,12 +307,12 @@ def cmd_release(args, root):
     write_json(path, item)
     lease = read_json(root / "remote-orchestrator.json")
     matching_remote_job = isinstance(lease, dict) and lease.get("jobId") in (item.get("id"), item.get("name"))
-    if matching_remote_job and lease.get("sessionId") == args.session:
+    if args.if_expired:
+        if matching_remote_job and lease.get("sessionId") == previous_owner:
+            # Auch der bisherige Owner darf beim Recovery keine frische Liveness erfinden.
+            write_json(root / "remote-orchestrator.json", detach_state(lease))
+    elif matching_remote_job and lease.get("sessionId") == args.session:
         heartbeat(args, root, state="attached", job=None)
-    elif expired and matching_remote_job and lease.get("sessionId") == previous_owner:
-        # Ein fremder Supervisor darf den alten Owner nicht als frisch angebunden ausgeben. Er
-        # zaeunt ausschliesslich dessen abgelaufenen Besitz ein; neue Arbeit entsteht dabei nicht.
-        write_json(root / "remote-orchestrator.json", detach_state(lease))
     print(f"released {item.get('id')} -> {args.status}")
 
 
@@ -278,6 +347,7 @@ def main(argv=None):
     release = sub.add_parser("release")
     session_args(release)
     release.add_argument("--item", required=True)
+    release.add_argument("--attempt", help="leaseAttemptId from the successful claim receipt")
     release.add_argument("--status", choices=["waiting", "completed", "failed"], default="waiting")
     release.add_argument("--reason")
     release.add_argument("--if-expired", action="store_true")
@@ -288,14 +358,17 @@ def main(argv=None):
         ident(args.session, "session")
     if hasattr(args, "item"):
         ident(args.item, "item")
+    if getattr(args, "attempt", None) is not None:
+        ident(args.attempt, "attempt")
     root = control_root(args)
-    {
-        "heartbeat": cmd_heartbeat,
-        "detach": cmd_detach,
-        "claim": cmd_claim,
-        "release": cmd_release,
-        "status": cmd_status,
-    }[args.command](args, root)
+    with control_lock(root):
+        {
+            "heartbeat": cmd_heartbeat,
+            "detach": cmd_detach,
+            "claim": cmd_claim,
+            "release": cmd_release,
+            "status": cmd_status,
+        }[args.command](args, root)
 
 
 if __name__ == "__main__":
