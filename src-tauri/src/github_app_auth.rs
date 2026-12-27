@@ -1259,7 +1259,9 @@ mod tests {
     fn github_qa_does_not_share_production_keychain_or_data_directory() {
         assert_eq!(
             KEYCHAIN_SERVICE,
-            if cfg!(feature = "stage4j-qa") {
+            if cfg!(feature = "ux4-auth-qa") {
+                "com.nmkato.katosync.katoos.ux4.qa"
+            } else if cfg!(feature = "stage4j-qa") {
                 "com.nmkato.katosync.katoos.stage4j.qa"
             } else if cfg!(feature = "stage35-qa") {
                 "com.nmkato.katosync.katoos.stage35.qa"
@@ -1277,7 +1279,9 @@ mod tests {
         if cfg!(feature = "stage3x-qa") {
             assert_eq!(
                 crate::LAUNCH_AGENT_ID,
-                if cfg!(feature = "stage4j-qa") {
+                if cfg!(feature = "ux4-auth-qa") {
+                    "com.nmkato.katosync.ux4.qa.sync"
+                } else if cfg!(feature = "stage4j-qa") {
                     "com.nmkato.katosync.meshqa.stage4j.sync"
                 } else if cfg!(feature = "stage35-qa") {
                     "com.nmkato.katosync.meshqa.stage35.sync"
@@ -1290,7 +1294,9 @@ mod tests {
         let qa = crate::app_support_dir().expect("isolated QA data folder");
         assert_eq!(
             qa.file_name().unwrap().to_str(),
-            Some(if cfg!(feature = "stage4j-qa") {
+            Some(if cfg!(feature = "ux4-auth-qa") {
+                "KatoSync UX4 KATOOS Auth QA"
+            } else if cfg!(feature = "stage4j-qa") {
                 "KatoSync Mesh QA Stage4J"
             } else if cfg!(feature = "stage35-qa") {
                 "KatoSync Mesh QA Stage35"

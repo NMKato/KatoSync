@@ -107,6 +107,13 @@ jobs:
           TAURI_CONFIG: '{"build":{"beforeBuildCommand":""},"bundle":{"active":false,"resources":[]}}'
         run: cargo test --lib --locked --manifest-path src-tauri/Cargo.toml --features stage4j-qa -- --test-threads=2
 
+      - name: Run the same library as the pilot variant people install
+        # ux4-mesh-qa is what the Mac and Windows pilot packages are built with.
+        # It has its own Keychain, data and LaunchAgent names.
+        env:
+          TAURI_CONFIG: '{"build":{"beforeBuildCommand":""},"bundle":{"active":false,"resources":[]}}'
+        run: cargo test --lib --locked --manifest-path src-tauri/Cargo.toml --features ux4-mesh-qa -- --test-threads=2
+
 
       - name: Verify ARM64 host and reviewed package inputs
         if: ${{ success() && env.BETA4_BUILD_PACKAGE == 'true' }}
