@@ -5,14 +5,20 @@ use crate::mesh_rc69_readonly_qa::NativeGitStatus;
 use crate::mesh_rc72_signed_server_qa::PinnedServerContext;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::Signature;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, fs, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, process::Command, time::Instant};
 use uuid::Uuid;
 
 pub(super) const TOOL: &str = "katosync_git_status";
-pub(super) const MAX_PROJECTS: usize = 8;
+pub(super) const MAX_PROJECTS: usize = 20;
 const MAX_FRAME_BYTES: usize = 24_576;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const FRAME_TTL_MS: u64 = 15_000;
@@ -98,7 +104,7 @@ pub(super) fn approve_projects(
         let root = matches[0]["rootPath"]
             .as_str()
             .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
-        if root.len() > 2048 || !std::path::Path::new(root).is_absolute() {
+        if root.len() > 2048 || !Path::new(root).is_absolute() {
             return Err("REMOTE_MCP_GIT_REGISTRY_INVALID");
         }
         let root = fs::canonicalize(root).map_err(|_| "REMOTE_MCP_GIT_PROJECT_UNAVAILABLE")?;
@@ -146,9 +152,10 @@ pub(super) struct DispatchAuthority<'a> {
     pub revision: &'a str,
 }
 
+/// One signed request of the connector, whatever it asks for.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Frame {
+pub(super) struct Frame<B> {
     version: u8,
     direction: String,
     kind: String,
@@ -158,10 +165,10 @@ struct Frame {
     device_id: String,
     session_id: String,
     request_id: String,
-    sequence: u64,
-    issued_at_ms: u64,
+    pub sequence: u64,
+    pub issued_at_ms: u64,
     expires_at_ms: u64,
-    body: Body,
+    pub body: B,
 }
 
 #[derive(Debug)]
@@ -177,31 +184,11 @@ fn scope_id(actual: &str, expected: Uuid) -> bool {
 }
 
 /// Verifies original protected bytes before reading any proposed operation.
-/// The caller consumes the returned request ID before starting a Git process.
-pub(super) fn verify_request(
+pub(super) fn open_frame<B: DeserializeOwned>(
     raw: &str,
     pin: &PinnedServerContext<'_>,
-    authority: &DispatchAuthority<'_>,
-    last_sequence: u64,
-    now: u64,
-    session_expires: u64,
-    approved: &[ApprovedProject],
-    seen: &HashSet<Uuid>,
-) -> Result<VerifiedRequest, &'static str> {
-    if raw.is_empty()
-        || raw.len() > MAX_FRAME_BYTES
-        || now == 0
-        || now > MAX_SAFE_INTEGER
-        || seen.len() >= 32
-        || approved.is_empty()
-        || approved.len() > MAX_PROJECTS
-        || authority.client_id.is_nil()
-        || authority.revision.len() != 64
-        || !authority
-            .revision
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+) -> Result<Frame<B>, &'static str> {
+    if raw.is_empty() || raw.len() > MAX_FRAME_BYTES {
         return Err(DENIED);
     }
     let parts: Vec<_> = raw.split('.').collect();
@@ -227,29 +214,76 @@ pub(super) fn verify_request(
     pin.verifying_key
         .verify_strict(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
         .map_err(|_| DENIED)?;
-    let frame: Frame =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| DENIED)?)
-            .map_err(|_| DENIED)?;
-    let request_id = Uuid::parse_str(&frame.request_id).map_err(|_| DENIED)?;
-    if frame.version != 1
-        || frame.direction != "cloud_to_device"
-        || frame.kind != "tool.request"
-        || frame.sequence <= last_sequence
-        || frame.sequence > MAX_SAFE_INTEGER
-        || frame.issued_at_ms == 0
-        || frame.issued_at_ms > MAX_SAFE_INTEGER - FRAME_TTL_MS
-        || frame.expires_at_ms != frame.issued_at_ms + FRAME_TTL_MS
-        || frame.expires_at_ms > session_expires
-        || frame.issued_at_ms > now.saturating_add(5_000)
-        || !scope_id(&frame.owner_id, pin.owner_id)
-        || !scope_id(&frame.tenant_id, pin.tenant_id)
-        || !scope_id(&frame.grant_id, pin.grant_id)
-        || !scope_id(&frame.device_id, pin.device_id)
-        || !scope_id(&frame.session_id, pin.session_id)
-        || frame.request_id != request_id.to_string()
-        || !(1..=8).contains(&request_id.get_version_num())
-        || !matches!(request_id.get_variant(), uuid::Variant::RFC4122)
-        || seen.contains(&request_id)
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| DENIED)?)
+        .map_err(|_| DENIED)
+}
+
+impl<B> Frame<B> {
+    /// The request ID, once the frame belongs to this session and moment.
+    pub(super) fn admit(
+        &self,
+        pin: &PinnedServerContext<'_>,
+        last_sequence: u64,
+        now: u64,
+        session_expires: u64,
+    ) -> Result<Uuid, &'static str> {
+        let request_id = Uuid::parse_str(&self.request_id).map_err(|_| DENIED)?;
+        if now == 0
+            || now > MAX_SAFE_INTEGER
+            || self.version != 1
+            || self.direction != "cloud_to_device"
+            || self.kind != "tool.request"
+            || self.sequence <= last_sequence
+            || self.sequence > MAX_SAFE_INTEGER
+            || self.issued_at_ms == 0
+            || self.issued_at_ms > MAX_SAFE_INTEGER - FRAME_TTL_MS
+            || self.expires_at_ms != self.issued_at_ms + FRAME_TTL_MS
+            || self.expires_at_ms > session_expires
+            || self.issued_at_ms > now.saturating_add(5_000)
+            || !scope_id(&self.owner_id, pin.owner_id)
+            || !scope_id(&self.tenant_id, pin.tenant_id)
+            || !scope_id(&self.grant_id, pin.grant_id)
+            || !scope_id(&self.device_id, pin.device_id)
+            || !scope_id(&self.session_id, pin.session_id)
+            || self.request_id != request_id.to_string()
+            || !(1..=8).contains(&request_id.get_version_num())
+            || !matches!(request_id.get_variant(), uuid::Variant::RFC4122)
+        {
+            return Err(DENIED);
+        }
+        Ok(request_id)
+    }
+}
+
+pub(super) fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The caller consumes the returned request ID before starting a Git process.
+pub(super) fn verify_request(
+    raw: &str,
+    pin: &PinnedServerContext<'_>,
+    authority: &DispatchAuthority<'_>,
+    last_sequence: u64,
+    now: u64,
+    session_expires: u64,
+    approved: &[ApprovedProject],
+    seen: &HashSet<Uuid>,
+) -> Result<VerifiedRequest, &'static str> {
+    if seen.len() >= 32
+        || approved.is_empty()
+        || approved.len() > MAX_PROJECTS
+        || authority.client_id.is_nil()
+        || !valid_revision(authority.revision)
+    {
+        return Err(DENIED);
+    }
+    let frame: Frame<Body> = open_frame(raw, pin)?;
+    let request_id = frame.admit(pin, last_sequence, now, session_expires)?;
+    if seen.contains(&request_id)
         || frame.body.tool_name != TOOL
         || !valid_project_id(&frame.body.project_id)
         || !scope_id(&frame.body.oauth_client_id, authority.client_id)
@@ -295,11 +329,34 @@ fn git_executable() -> Result<PathBuf, &'static str> {
         .ok_or("REMOTE_MCP_GIT_EXECUTABLE_UNAVAILABLE")
 }
 
-pub(super) async fn run_git(
-    project: &ApprovedProject,
+pub(super) struct Captured {
+    pub code: i32,
+    pub bytes: Vec<u8>,
+    /// Git had more to say than the limit allows.
+    pub cut: bool,
+}
+
+/// Windows programs do not accept the long path form as their working directory.
+fn working_directory(root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(short) = root.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+            if short.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(short);
+            }
+        }
+    }
+    root.to_path_buf()
+}
+
+/// Runs Git once inside the folder. `own_settings` reads the user's and the system's
+/// Git settings, which stay out of everything that touches the project.
+pub(super) async fn capture(
+    root: &Path,
     args: &[&str],
+    own_settings: bool,
     deadline: Instant,
-) -> Result<(i32, Vec<u8>), &'static str> {
+    limit: usize,
+) -> Result<Captured, &'static str> {
     if Instant::now() >= deadline {
         return Err("REMOTE_MCP_GIT_DEADLINE");
     }
@@ -316,50 +373,104 @@ pub(super) async fn run_git(
             command.env_remove(key);
         }
     }
+    let folder = working_directory(root);
     command
-        .current_dir(&project.root)
+        .current_dir(&folder)
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
-        .arg(&project.root)
+        .arg(&folder)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
+        // Git would fetch what a partial copy lacks, with a program the project may name.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if !own_settings {
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    }
+    // CREATE_NO_WINDOW: no console window appears next to the app.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     let mut child = command.spawn().map_err(|_| "REMOTE_MCP_GIT_UNAVAILABLE")?;
     let stdout = child.stdout.take().ok_or("REMOTE_MCP_GIT_UNAVAILABLE")?;
-    let read = async {
-        let mut bytes = Vec::new();
+    let mut bytes = Vec::new();
+    let outcome = tokio::time::timeout_at(deadline, async {
         stdout
-            .take((MAX_GIT_BYTES + 1) as u64)
+            .take(limit as u64 + 1)
             .read_to_end(&mut bytes)
             .await?;
-        Ok::<_, std::io::Error>(bytes)
-    };
-    let outcome =
-        tokio::time::timeout_at(deadline, async { tokio::try_join!(child.wait(), read) }).await;
-    match outcome {
-        Ok(Ok((status, bytes))) if bytes.len() <= MAX_GIT_BYTES => {
-            Ok((status.code().unwrap_or(-1), bytes))
+        if bytes.len() > limit {
+            return Ok(None);
         }
-        Ok(Ok(_)) => Err("REMOTE_MCP_GIT_OUTPUT_LIMIT"),
+        child.wait().await.map(Some)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(Some(status))) => Ok(Captured {
+            code: status.code().unwrap_or(-1),
+            bytes,
+            cut: false,
+        }),
+        Ok(Ok(None)) => {
+            let _ = child.kill().await;
+            bytes.truncate(limit);
+            Ok(Captured {
+                code: 0,
+                bytes,
+                cut: true,
+            })
+        }
         Ok(Err(_)) => {
             let _ = child.kill().await;
             Err("REMOTE_MCP_GIT_UNAVAILABLE")
         }
         Err(_) => {
             let _ = child.kill().await;
-            let _ = child.wait().await;
             Err("REMOTE_MCP_GIT_DEADLINE")
         }
     }
+}
+
+/// Switches off the filters in the project's own settings. Git would start them as
+/// programs to compare a changed file.
+pub(super) async fn without_filters(
+    root: &Path,
+    deadline: Instant,
+) -> Result<Vec<String>, &'static str> {
+    let list = [
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^filter\.",
+    ];
+    let found = capture(root, &list, false, deadline, 16_384).await?;
+    match (found.code, String::from_utf8(found.bytes)) {
+        // One means that there is none. A name with "=" cannot be switched off this way.
+        (0 | 1, Ok(names)) if !found.cut && !names.contains('=') => Ok(names
+            .split_terminator('\0')
+            .flat_map(|name| ["-c".into(), format!("{name}=")])
+            .collect()),
+        _ => Err("REMOTE_MCP_GIT_UNAVAILABLE"),
+    }
+}
+
+pub(super) async fn run_git(
+    project: &ApprovedProject,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<(i32, Vec<u8>), &'static str> {
+    let output = capture(&project.root, args, false, deadline, MAX_GIT_BYTES).await?;
+    if output.cut {
+        return Err("REMOTE_MCP_GIT_OUTPUT_LIMIT");
+    }
+    Ok((output.code, output.bytes))
 }
 
 fn text(bytes: Vec<u8>, max: usize) -> Result<String, &'static str> {
@@ -418,17 +529,18 @@ pub(super) async fn read_status(
     }
     // Do not recurse into separately rooted submodule worktrees or launch
     // child Git processes. Untracked files are outside this metadata scope.
-    let (code, porcelain) = run_git(
-        project,
-        &[
+    let mut args = without_filters(&project.root, deadline).await?;
+    args.extend(
+        [
             "status",
             "--porcelain=v1",
             "-uno",
             "--ignore-submodules=all",
-        ],
-        deadline,
-    )
-    .await?;
+        ]
+        .map(String::from),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, porcelain) = run_git(project, &args, deadline).await?;
     if code != 0 {
         return Err("REMOTE_MCP_GIT_UNAVAILABLE");
     }
@@ -778,6 +890,25 @@ mod tests {
         assert!(!public.contains(filename));
         assert!(!public.contains("private fixture content"));
         assert!(!public.contains(dir.to_string_lossy().as_ref()));
+        // The program of a filter would run to compare the file and leave its mark.
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        fs::write(dir.join(".git/info/attributes"), "* filter=own\n").unwrap();
+        for (name, value) in [("clean", "echo ran > ran; cat"), ("required", "true")] {
+            assert!(std::process::Command::new(git_executable().unwrap())
+                .arg("-C")
+                .arg(&dir)
+                .args(["config", &format!("filter.own.{name}"), value])
+                .status()
+                .unwrap()
+                .success());
+        }
+        fs::write(dir.join(filename), "changed private content").unwrap();
+        assert!(read_status(&project, 5_000).await.unwrap().dirty);
+        assert!(!dir.join("ran").exists());
+        let until = Instant::now() + Duration::from_secs(5);
+        let version = capture(&project.root, &["version"], false, until, 4).await;
+        let version = version.unwrap();
+        assert_eq!((version.bytes, version.cut), (b"git ".to_vec(), true));
         assert!(read_status(&project, 0).await.is_err());
         assert!(run_git(
             &project,

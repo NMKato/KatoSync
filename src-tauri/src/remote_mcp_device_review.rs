@@ -318,7 +318,7 @@ fn validate_proof(
         || intent.grant_id != grant_id
         || intent.target_client.id != client_id
         || !owner::valid_target(&intent.target_client)
-        || !owner::read_only_tools(&intent.allowed_tools)
+        || !owner::known_scopes(&intent.allowed_tools)
         || intent.device_access_enabled
         || !owner::valid_revision(&intent.expected_revision)
         || !valid_device(&intent.current_device, local)

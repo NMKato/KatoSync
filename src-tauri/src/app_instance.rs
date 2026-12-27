@@ -298,8 +298,12 @@ mod tests {
             "INSTANCE_ALREADY_RUNNING"
         );
         drop(first);
-        let subsequent = lock_for_session(&dir, uid).unwrap();
-        drop(subsequent);
+        // While another test starts a program, that program briefly holds a copy of the lock.
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while lock_for_session(&dir, uid).is_err() {
+            assert!(std::time::Instant::now() < limit, "the lock stays taken");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         fs::remove_file(dir.join("katosync-user.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
     }

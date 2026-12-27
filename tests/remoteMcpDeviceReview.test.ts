@@ -56,6 +56,9 @@ test("device confirmation is bound to the displayed app, fingerprint, target, sc
     { allowedTools: ["devices.list", "devices.list"] }, { expiresAt: now }, { expiresAt: now + 300_001 },
     { currentDevice: { ...prepared.currentDevice, revokeEpoch: null } }, { deviceConsentExpiresAt: new Date(now).toISOString() }])
     assert.equal(parseRemoteMcpPreparedDeviceReview({ ...prepared, ...changed }, expected), null);
+  // Rights that this app does not know stay refused, even if both sides name them.
+  const unknown = { allowedTools: ["devices.list", "remote.exec"] };
+  assert.equal(parseRemoteMcpPreparedDeviceReview({ ...prepared, ...unknown }, { ...expected, ...unknown }), null);
   const parsed = parseRemoteMcpPreparedDeviceReview({ ...prepared, nonce: "private", deviceProof: { payload: "private", signature: "private" }, authChallengeId: raw.grantId }, expected)!;
   assert.ok(parsed); assert.equal("nonce" in parsed, false); assert.equal("deviceProof" in parsed, false); assert.equal("authChallengeId" in parsed, false);
 });

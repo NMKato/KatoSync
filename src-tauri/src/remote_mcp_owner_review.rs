@@ -16,7 +16,46 @@ const OWNER_PATH: &str = "/api/owner/remote-mcp";
 pub(crate) const TARGET_CLIENT_HEADER: &str = "X-KatoSync-Target-Client";
 const CLIENTS_PATH: &str = "/api/owner/remote-mcp/clients";
 const MAX_RESPONSE: usize = 65_536;
-const READ_TOOLS: [&str; 2] = ["devices.list", "device.status"];
+const SCOPES: [&str; 6] = [
+    "devices.list",
+    "device.status",
+    "git.status",
+    "project.read",
+    "project.run",
+    "project.write",
+];
+const WITH_TERMINAL: [&str; 4] = [
+    "devices.list",
+    "device.status",
+    "git.status",
+    "terminal.run_profile",
+];
+/// A renewal lasts 29 days from the moment the service prepared it.
+const RENEWAL_DAYS: i64 = 29;
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// How far an approval goes. Every level includes the ones before it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLevel {
+    Status,
+    Git,
+    Read,
+    Run,
+    Write,
+}
+const LEVELS: [ClientLevel; 5] = [
+    ClientLevel::Status,
+    ClientLevel::Git,
+    ClientLevel::Read,
+    ClientLevel::Run,
+    ClientLevel::Write,
+];
+impl ClientLevel {
+    fn scopes(self) -> &'static [&'static str] {
+        &SCOPES[..self as usize + 2]
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +89,8 @@ pub struct OwnerSnapshot {
     can_request_client: bool,
     can_approve: bool,
     can_revoke: bool,
+    can_renew: bool,
+    offered_levels: Vec<ClientLevel>,
     requires_mfa: bool,
     approval_state: String,
     revision: Option<String>,
@@ -85,6 +126,7 @@ pub struct ClientList {
 pub enum DecisionAction {
     ApproveClient,
     RevokeClient,
+    RenewClient,
 }
 
 #[derive(Serialize)]
@@ -96,6 +138,8 @@ pub struct PreparedReview {
     target_client: TargetClient,
     allowed_tools: Vec<String>,
     expires_at: i64,
+    /// Until when a renewed approval would last.
+    grant_expires_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +173,10 @@ struct WireSnapshot {
     can_approve: bool,
     #[serde(default)]
     can_revoke: bool,
+    #[serde(default)]
+    can_renew: bool,
+    #[serde(default)]
+    offered_levels: Option<Vec<Value>>,
     requires_mfa: bool,
     approval_state: String,
     #[serde(default)]
@@ -168,6 +216,7 @@ struct PendingReview {
     auth_challenge_id: Uuid,
     expires_at: i64,
     allowed_tools: Vec<String>,
+    grant_expires_at: Option<i64>,
 }
 
 #[derive(Default)]
@@ -189,26 +238,39 @@ pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub(crate) fn read_only_tools(tools: &[String]) -> bool {
-    (2..=4).contains(&tools.len())
-        && tools.iter().collect::<std::collections::HashSet<_>>().len() == tools.len()
-        && READ_TOOLS
+fn exactly(tools: &[String], expected: &[&str]) -> bool {
+    tools.len() == expected.len()
+        && expected
             .iter()
-            .all(|tool| tools.iter().any(|x| x.as_str() == *tool))
-        && tools.iter().all(|tool| {
-            READ_TOOLS.contains(&tool.as_str())
-                || tool == "git.status"
-                || tool == "terminal.run_profile"
-        })
-        && (!tools.iter().any(|tool| tool == "terminal.run_profile")
-            || tools.iter().any(|tool| tool == "git.status"))
+            .all(|scope| tools.iter().any(|tool| tool == scope))
+}
+
+/// One of the levels, or Git together with the terminal profile. Nothing else can be approved.
+pub(crate) fn known_scopes(tools: &[String]) -> bool {
+    LEVELS.iter().any(|level| exactly(tools, level.scopes())) || exactly(tools, &WITH_TERMINAL)
 }
 
 pub(crate) fn same_tools(left: &[String], right: &[String]) -> bool {
-    read_only_tools(left)
-        && read_only_tools(right)
+    known_scopes(left)
+        && known_scopes(right)
         && left.len() == right.len()
         && left.iter().all(|tool| right.contains(tool))
+}
+
+/// The levels the service offers now, lowest first. Names this app does not know are left out.
+fn offered_levels(named: Option<Vec<Value>>) -> Result<Vec<ClientLevel>, String> {
+    let Some(named) = named else {
+        // A service without levels knows the first two.
+        return Ok(vec![ClientLevel::Status, ClientLevel::Git]);
+    };
+    let known: Vec<ClientLevel> = named
+        .into_iter()
+        .filter_map(|name| serde_json::from_value(name).ok())
+        .collect();
+    if known.is_empty() || !LEVELS.starts_with(&known) {
+        return Err(invalid());
+    }
+    Ok(known)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -238,7 +300,7 @@ fn sanitize_snapshot(value: Value) -> Result<OwnerSnapshot, String> {
         || wire.source != "katosync-owner-review"
         || !wire.owner_verified
         || !valid_target(&wire.target_client)
-        || !read_only_tools(&wire.allowed_tools)
+        || !known_scopes(&wire.allowed_tools)
         || !wire.requires_mfa
         || wire.device_access_enabled
         || wire.remote_execution_allowed
@@ -277,7 +339,6 @@ fn sanitize_snapshot(value: Value) -> Result<OwnerSnapshot, String> {
             if grant.grant_id.is_nil()
                 || !matches!(grant.status.as_str(), "pending" | "approved")
                 || grant.revoked_at.is_some()
-                || !read_only_tools(&grant.allowed_tools)
                 || !same_tools(&grant.allowed_tools, &wire.allowed_tools)
             {
                 return Err(invalid());
@@ -295,7 +356,7 @@ fn sanitize_snapshot(value: Value) -> Result<OwnerSnapshot, String> {
     if (wire.can_request_client && client_grant.is_some())
         || (wire.can_approve
             && (grant_status != Some("pending") || factors.is_empty() || wire.revision.is_none()))
-        || (wire.can_revoke
+        || ((wire.can_revoke || wire.can_renew)
             && (grant_status != Some("approved") || factors.is_empty() || wire.revision.is_none()))
     {
         return Err(invalid());
@@ -313,6 +374,8 @@ fn sanitize_snapshot(value: Value) -> Result<OwnerSnapshot, String> {
         can_request_client: wire.can_request_client,
         can_approve: wire.can_approve,
         can_revoke: wire.can_revoke,
+        can_renew: wire.can_renew,
+        offered_levels: offered_levels(wire.offered_levels)?,
         requires_mfa: true,
         approval_state: wire.approval_state,
         revision: wire.revision,
@@ -486,28 +549,35 @@ pub async fn remote_mcp_owner_snapshot(client: Option<Uuid>) -> Result<OwnerSnap
     snapshot_for(&context).await
 }
 
+/// A service without levels understands the first two in their older form.
+fn request_body(level: ClientLevel, terminal_profiles: bool) -> Value {
+    match level {
+        ClientLevel::Status => json!({}),
+        ClientLevel::Git if terminal_profiles => {
+            json!({"includeGitStatus":true,"includeTerminalProfiles":true})
+        }
+        ClientLevel::Git => json!({"includeGitStatus":true}),
+        _ => json!({ "level": level }),
+    }
+}
+
 pub async fn remote_mcp_owner_request_client(
     client: Uuid,
-    include_git_status: bool,
+    level: ClientLevel,
     include_terminal_profiles: bool,
 ) -> Result<OwnerSnapshot, String> {
-    if include_terminal_profiles && !include_git_status {
+    if include_terminal_profiles && level != ClientLevel::Git {
         return Err("REMOTE_MCP_TERMINAL_GIT_SCOPE_REQUIRED".into());
     }
     let context = context(Some(client)).await?;
     let before = snapshot_for(&context).await?;
-    if !before.can_request_client || before.client_grant.is_some() {
+    if !before.can_request_client
+        || before.client_grant.is_some()
+        || !before.offered_levels.contains(&level)
+    {
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
     }
-    let body = if include_git_status {
-        json!({"includeGitStatus":true})
-    } else {
-        json!({})
-    };
-    let mut body = body;
-    if include_terminal_profiles {
-        body["includeTerminalProfiles"] = Value::Bool(true);
-    }
+    let body = request_body(level, include_terminal_profiles);
     let result = request(&context, "/api/owner/remote-mcp/requests", Some(body)).await?;
     if !result.get("requestCreated").is_some_and(Value::is_boolean)
         || !matches!(
@@ -534,6 +604,8 @@ struct WireIntent {
     expected_revision: String,
     target_client: TargetClient,
     allowed_tools: Vec<String>,
+    #[serde(default)]
+    grant_expires_at: Option<String>,
     device_access_enabled: bool,
 }
 
@@ -563,7 +635,7 @@ fn validate_intent(
         || intent.expected_revision != revision
         || intent.target_client.id != client_id
         || !valid_target(&intent.target_client)
-        || !read_only_tools(&intent.allowed_tools)
+        || !known_scopes(&intent.allowed_tools)
         || intent.device_access_enabled
         || intent.nonce.len() != 43
         || !intent
@@ -578,13 +650,36 @@ fn validate_intent(
     Ok(expires)
 }
 
+/// The new end of an approval. Only a renewal has one, and only the agreed one.
+fn renewed_until(intent: &WireIntent, now: i64) -> Result<Option<i64>, String> {
+    let until = intent
+        .grant_expires_at
+        .as_deref()
+        .map(parse_time)
+        .transpose()?;
+    let agreed = match until {
+        Some(until) => ((RENEWAL_DAYS - 1) * DAY_MS..=(RENEWAL_DAYS + 1) * DAY_MS)
+            .contains(&until.saturating_sub(now)),
+        None => true,
+    };
+    if !agreed || until.is_some() != (intent.action == DecisionAction::RenewClient) {
+        return Err(invalid());
+    }
+    Ok(until)
+}
+
+/// Approving and revoking keep the level of the grant. A renewal names the one it asks for.
 pub async fn remote_mcp_owner_prepare_decision(
     client: Uuid,
     action: DecisionAction,
     grant_id: String,
     expected_revision: String,
     factor_id: String,
+    level: Option<ClientLevel>,
 ) -> Result<PreparedReview, String> {
+    if level.is_some() != (action == DecisionAction::RenewClient) {
+        return Err(invalid());
+    }
     let context = context(Some(client)).await?;
     let grant_id = Uuid::parse_str(&grant_id).map_err(|_| invalid())?;
     let factor_id = Uuid::parse_str(&factor_id).map_err(|_| invalid())?;
@@ -601,6 +696,9 @@ pub async fn remote_mcp_owner_prepare_decision(
     let permitted = match action {
         DecisionAction::ApproveClient => before.can_approve,
         DecisionAction::RevokeClient => before.can_revoke,
+        DecisionAction::RenewClient => {
+            before.can_renew && level.is_some_and(|level| before.offered_levels.contains(&level))
+        }
     };
     if !permitted
         || before.client_grant.as_ref().map(|grant| grant.id) != Some(grant_id)
@@ -609,9 +707,20 @@ pub async fn remote_mcp_owner_prepare_decision(
     {
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
     }
-    let intent: WireIntent = serde_json::from_value(request(&context, "/api/owner/remote-mcp/intents", Some(json!({
+    let mut body = json!({
         "version": 1, "action": action, "grantId": grant_id, "expectedRevision": expected_revision, "deviceId": null
-    }))).await?).map_err(|_| invalid())?;
+    });
+    let tools = match level {
+        Some(level) => {
+            body["level"] = json!(level);
+            level.scopes().iter().map(|scope| (*scope).into()).collect()
+        }
+        None => before.allowed_tools,
+    };
+    let intent: WireIntent = serde_json::from_value(
+        request(&context, "/api/owner/remote-mcp/intents", Some(body)).await?,
+    )
+    .map_err(|_| invalid())?;
     let expires_at = validate_intent(
         &intent,
         action,
@@ -620,7 +729,8 @@ pub async fn remote_mcp_owner_prepare_decision(
         before.target_client.id,
         now_ms(),
     )?;
-    if !same_tools(&intent.allowed_tools, &before.allowed_tools) {
+    let grant_expires_at = renewed_until(&intent, now_ms())?;
+    if !same_tools(&intent.allowed_tools, &tools) {
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
     }
     let nonce = Zeroizing::new(intent.nonce);
@@ -654,6 +764,7 @@ pub async fn remote_mcp_owner_prepare_decision(
         target_client: intent.target_client.clone(),
         allowed_tools: intent.allowed_tools.clone(),
         expires_at: challenge_expiry,
+        grant_expires_at,
     };
     let mut state = review_state().lock().map_err(|_| invalid())?;
     if operation != state.operation {
@@ -672,6 +783,7 @@ pub async fn remote_mcp_owner_prepare_decision(
         auth_challenge_id: challenge.auth_challenge_id,
         expires_at: challenge_expiry,
         allowed_tools: intent.allowed_tools,
+        grant_expires_at,
     });
     Ok(receipt)
 }
@@ -686,6 +798,25 @@ pub fn remote_mcp_owner_cancel_review(review_id: String) -> Result<(), String> {
     drop(state);
     crate::remote_mcp_device_review::cancel_review(id)?;
     crate::remote_mcp_terminal::cancel_review(id)
+}
+
+/// The service must now show exactly what was confirmed.
+fn decided(pending: &PendingReview, snapshot: &OwnerSnapshot) -> bool {
+    let approved = snapshot
+        .client_grant
+        .as_ref()
+        .filter(|grant| grant.id == pending.grant_id && grant.status == "approved");
+    snapshot.target_client.id == pending.target_client_id
+        && match (pending.action, approved) {
+            (DecisionAction::RevokeClient, grant) => grant.is_none(),
+            (_, None) => false,
+            (_, Some(grant)) => {
+                same_tools(&snapshot.allowed_tools, &pending.allowed_tools)
+                    && pending
+                        .grant_expires_at
+                        .is_none_or(|until| parse_time(&grant.expires_at) == Ok(until))
+            }
+        }
 }
 
 pub async fn remote_mcp_owner_confirm_decision(
@@ -731,7 +862,7 @@ pub async fn remote_mcp_owner_confirm_decision(
     )
     .await?;
     let expected = match pending.action {
-        DecisionAction::ApproveClient => "approved",
+        DecisionAction::ApproveClient | DecisionAction::RenewClient => "approved",
         DecisionAction::RevokeClient => "revoked",
     };
     if result.get("version").and_then(Value::as_u64) != Some(1)
@@ -748,20 +879,7 @@ pub async fn remote_mcp_owner_confirm_decision(
         return Err(invalid());
     }
     let snapshot = snapshot_for(&pending.context).await?;
-    if snapshot.target_client.id != pending.target_client_id
-        || (pending.action == DecisionAction::ApproveClient
-            && !same_tools(&snapshot.allowed_tools, &pending.allowed_tools))
-        || (pending.action == DecisionAction::ApproveClient
-            && !snapshot
-                .client_grant
-                .as_ref()
-                .is_some_and(|grant| grant.id == pending.grant_id && grant.status == "approved"))
-        || (pending.action == DecisionAction::RevokeClient
-            && snapshot
-                .client_grant
-                .as_ref()
-                .is_some_and(|grant| grant.id == pending.grant_id && grant.status == "approved"))
-    {
+    if !decided(&pending, &snapshot) {
         return Err("REMOTE_MCP_OWNER_REVIEW_CHANGED".into());
     }
     check_generation(&pending.context)?;
@@ -786,6 +904,7 @@ mod tests {
         assert!(parsed.can_request_client);
         assert!(!parsed.can_approve);
         assert!(!parsed.can_revoke);
+        assert!(!parsed.can_renew);
         assert!(parsed.revision.is_none());
         assert!(parsed.factors.is_empty());
         assert!(!parsed.device_access_enabled);
@@ -801,6 +920,8 @@ mod tests {
             ("remoteExecutionAllowed", json!(true)),
             ("allowedTools", json!(["devices.list", "remote.exec"])),
             ("canApprove", json!(true)),
+            ("canRevoke", json!(true)),
+            ("canRenew", json!(true)),
         ] {
             let mut invalid = wire();
             invalid[key] = value;
@@ -825,17 +946,167 @@ mod tests {
         input["clientGrant"]["allowed_tools"] =
             json!(["devices.list", "device.status", "git.status"]);
         assert!(sanitize_snapshot(input).is_ok());
-        assert!(!read_only_tools(&[
-            "devices.list".into(),
-            "device.status".into(),
-            "terminal.exec".into()
-        ]));
-        assert!(!read_only_tools(&[
-            "devices.list".into(),
-            "device.status".into(),
-            "git.status".into(),
-            "git.status".into()
-        ]));
+    }
+
+    fn tools(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_levels_and_the_terminal_profile_can_be_approved() {
+        for level in LEVELS {
+            assert!(known_scopes(&tools(level.scopes())), "{level:?}");
+        }
+        assert!(known_scopes(&tools(&WITH_TERMINAL)));
+        assert_eq!(ClientLevel::Status.scopes(), &SCOPES[..2]);
+        assert_eq!(ClientLevel::Read.scopes().last(), Some(&"project.read"));
+        assert_eq!(ClientLevel::Write.scopes(), &SCOPES[..]);
+        for refused in [
+            &["devices.list"][..],
+            &["devices.list", "git.status"],
+            &["devices.list", "device.status", "terminal.exec"],
+            &["devices.list", "device.status", "project.read"],
+            &["devices.list", "device.status", "terminal.run_profile"],
+            &["devices.list", "device.status", "git.status", "git.status"],
+            &[
+                "devices.list",
+                "device.status",
+                "git.status",
+                "project.write",
+            ],
+            &[
+                "devices.list",
+                "device.status",
+                "git.status",
+                "project.read",
+                "terminal.run_profile",
+            ],
+        ] {
+            assert!(!known_scopes(&tools(refused)), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn offered_levels_start_with_the_lowest_and_leave_out_unknown_names() {
+        let offered = |named: Value| {
+            let mut input = wire();
+            input["offeredLevels"] = named;
+            sanitize_snapshot(input).map(|snapshot| snapshot.offered_levels)
+        };
+        assert_eq!(
+            sanitize_snapshot(wire()).unwrap().offered_levels,
+            LEVELS[..2]
+        );
+        assert_eq!(offered(json!(["status"])).unwrap(), LEVELS[..1]);
+        assert_eq!(
+            offered(json!(["status", "git", "read", "administer"])).unwrap(),
+            LEVELS[..3]
+        );
+        for refused in [
+            json!([]),
+            json!(["read"]),
+            json!(["status", "read"]),
+            json!(["git", "status"]),
+            json!(["status", "status"]),
+            json!("read"),
+        ] {
+            assert!(offered(refused.clone()).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_first_two_levels_are_requested_so_that_older_services_understand_them() {
+        assert_eq!(request_body(ClientLevel::Status, false), json!({}));
+        assert_eq!(
+            request_body(ClientLevel::Git, false),
+            json!({"includeGitStatus":true})
+        );
+        assert_eq!(
+            request_body(ClientLevel::Git, true),
+            json!({"includeGitStatus":true,"includeTerminalProfiles":true})
+        );
+        assert_eq!(
+            request_body(ClientLevel::Read, false),
+            json!({"level":"read"})
+        );
+    }
+
+    #[test]
+    fn only_a_renewal_carries_a_new_end_and_only_the_agreed_one() {
+        let now = 1_800_000_000_000;
+        let at = |ms| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let mut intent = approval_intent();
+        assert_eq!(renewed_until(&intent, now), Ok(None));
+        intent.grant_expires_at = Some(at(now + 29 * DAY_MS));
+        assert!(renewed_until(&intent, now).is_err());
+        intent.action = DecisionAction::RenewClient;
+        assert_eq!(renewed_until(&intent, now), Ok(Some(now + 29 * DAY_MS)));
+        for days in [-1, 1, 27, 31, 365] {
+            intent.grant_expires_at = Some(at(now + days * DAY_MS));
+            assert!(renewed_until(&intent, now).is_err(), "{days}");
+        }
+        for wrong in [None, Some("soon".to_owned())] {
+            intent.grant_expires_at = wrong;
+            assert!(renewed_until(&intent, now).is_err());
+        }
+    }
+
+    #[test]
+    fn a_decision_counts_only_when_the_service_shows_exactly_what_was_confirmed() {
+        let grant = Uuid::from_u128(2);
+        let until = "2027-01-25T12:00:00.123Z";
+        let snapshot = |status: &str, level: ClientLevel, until: &str| {
+            let mut input = wire();
+            let tools = json!(level.scopes());
+            input["canRequestClient"] = json!(false);
+            input["allowedTools"] = tools.clone();
+            input["clientGrant"] = json!({"grant_id":grant,"status":status,"allowed_tools":tools,"expires_at":until,"revoked_at":null});
+            sanitize_snapshot(input).unwrap()
+        };
+        let pending = |action, level: ClientLevel, until: Option<&str>| PendingReview {
+            id: Uuid::from_u128(3),
+            context: OwnerContext {
+                generation: 0,
+                uid: String::new(),
+                target_client: None,
+            },
+            action,
+            grant_id: grant,
+            target_client_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+            intent_id: Uuid::from_u128(4),
+            nonce: Zeroizing::new(String::new()),
+            factor_id: Uuid::from_u128(5),
+            auth_challenge_id: Uuid::from_u128(6),
+            expires_at: 0,
+            allowed_tools: tools(level.scopes()),
+            grant_expires_at: until.map(|time| parse_time(time).unwrap()),
+        };
+        use ClientLevel::{Git, Read};
+        use DecisionAction::{ApproveClient, RenewClient, RevokeClient};
+        let read = snapshot("approved", Read, until);
+        assert!(decided(&pending(ApproveClient, Read, None), &read));
+        assert!(decided(&pending(RenewClient, Read, Some(until)), &read));
+        assert!(!decided(&pending(RenewClient, Git, Some(until)), &read));
+        assert!(!decided(
+            &pending(RenewClient, Read, Some("2027-01-25T12:00:00.124Z")),
+            &read
+        ));
+        assert!(!decided(&pending(RevokeClient, Read, None), &read));
+        let mut another = pending(ApproveClient, Read, None);
+        another.grant_id = Uuid::from_u128(8);
+        assert!(!decided(&another, &read));
+        let waiting = snapshot("pending", Read, until);
+        assert!(!decided(&pending(ApproveClient, Read, None), &waiting));
+        let gone = sanitize_snapshot(wire()).unwrap();
+        assert!(decided(&pending(RevokeClient, Read, None), &gone));
+        assert!(!decided(&pending(RenewClient, Read, Some(until)), &gone));
+        let mut other = pending(RevokeClient, Read, None);
+        other.target_client_id = Uuid::from_u128(9);
+        assert!(!decided(&other, &gone));
     }
 
     #[test]
@@ -913,27 +1184,32 @@ mod tests {
         assert!(serialized["targetClient"].get("authChallengeId").is_none());
     }
 
-    #[test]
-    fn prepared_intent_is_bound_to_exact_action_grant_target_revision_and_expiry() {
-        let client = Uuid::from_u128(1);
-        let grant = Uuid::from_u128(2);
-        let revision = "a".repeat(64);
-        let current = now_ms();
-        let mut intent = WireIntent {
+    fn approval_intent() -> WireIntent {
+        WireIntent {
             version: 1,
             intent_id: Uuid::from_u128(3),
             nonce: "A".repeat(43),
             expires_at: (chrono::Utc::now() + chrono::Duration::seconds(90)).to_rfc3339(),
             action: DecisionAction::ApproveClient,
-            grant_id: grant,
-            expected_revision: revision.clone(),
+            grant_id: Uuid::from_u128(2),
+            expected_revision: "a".repeat(64),
             target_client: TargetClient {
-                id: client,
+                id: Uuid::from_u128(1),
                 name: "ChatGPT".into(),
             },
-            allowed_tools: READ_TOOLS.iter().map(|x| x.to_string()).collect(),
+            allowed_tools: tools(ClientLevel::Status.scopes()),
+            grant_expires_at: None,
             device_access_enabled: false,
-        };
+        }
+    }
+
+    #[test]
+    fn prepared_intent_is_bound_to_exact_action_grant_target_revision_and_expiry() {
+        let mut intent = approval_intent();
+        let client = intent.target_client.id;
+        let grant = intent.grant_id;
+        let revision = intent.expected_revision.clone();
+        let current = now_ms();
         assert!(validate_intent(
             &intent,
             DecisionAction::ApproveClient,

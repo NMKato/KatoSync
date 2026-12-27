@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseRemoteMcpTerminalApproval, parseRemoteMcpTerminalReview } from "../src/lib/remoteMcpTerminalReview.ts";
-import { isRemoteMcpReadOnlyScope } from "../src/lib/remoteMcpOwnerReview.ts";
+import { isRemoteMcpScope } from "../src/lib/remoteMcpOwnerReview.ts";
 import { parseRemoteMcpRelaySnapshot } from "../src/lib/remoteMcpRelayState.ts";
 const NOW = 1_800_000_000_000;
 const review = () => ({
@@ -34,11 +34,11 @@ test("approval cannot change the reviewed operation, project or argument digest"
 });
 test("terminal profiles require the separate fourth scope and do not enable generic execution", () => {
   const scopes = ["devices.list", "device.status", "git.status"];
-  assert.equal(isRemoteMcpReadOnlyScope(scopes), true);
-  assert.equal(isRemoteMcpReadOnlyScope([...scopes, "terminal.run_profile"]), true);
-  assert.equal(isRemoteMcpReadOnlyScope(["devices.list", "device.status", "terminal.run_profile"]), false);
+  assert.equal(isRemoteMcpScope(scopes), true);
+  assert.equal(isRemoteMcpScope([...scopes, "terminal.run_profile"]), true);
+  assert.equal(isRemoteMcpScope(["devices.list", "device.status", "terminal.run_profile"]), false);
   for (const scope of ["terminal.execute", "terminal.run", "computer.use", "terminal.run_profile"]) {
-    assert.equal(isRemoteMcpReadOnlyScope([...scopes, "terminal.run_profile", scope]), false);
+    assert.equal(isRemoteMcpScope([...scopes, "terminal.run_profile", scope]), false);
   }
 });
 test("terminal connection status cannot be inferred from old presence or a grant alone", () => {

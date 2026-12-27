@@ -1,6 +1,6 @@
 // Created by NMKato Solutions
 // Native-verified current registration only; no caller-selected device or implicit epoch.
-import { isRemoteMcpReadOnlyScope, REMOTE_MCP_READ_TOOLS } from "./remoteMcpOwnerReview.ts";
+import { isRemoteMcpScope, remoteMcpScopes } from "./remoteMcpOwnerReview.ts";
 export interface RemoteMcpCurrentDevice {
   deviceId: string; name: string; fingerprint: string;
   membershipState: "discovered" | "pending" | "trusted" | "revoked";
@@ -52,7 +52,7 @@ export function isRemoteMcpCurrentDeviceApproved(snapshot: RemoteMcpDeviceSnapsh
   return !!current && Number.isFinite(nowMs) && current.membershipState === "trusted" && current.consentStatus === "approved" &&
     current.revokeEpoch !== null && current.consentExpiresAt !== null && Date.parse(current.consentExpiresAt) > nowMs;
 }
-/** An expired device approval can only be renewed with a new client approval. */
+/** An expired device approval comes back with the client approval, never on its own. */
 export function isRemoteMcpCurrentDeviceExpired(snapshot: RemoteMcpDeviceSnapshot | null, nowMs: number): boolean {
   const expiresAt = snapshot?.currentDevice.consentExpiresAt;
   return !!snapshot && !snapshot.canApproveDevice && !!expiresAt && Date.parse(expiresAt) <= nowMs;
@@ -61,11 +61,10 @@ export function parseRemoteMcpPreparedDeviceReview(value: unknown, expected: {
   targetClientId: string; deviceId: string; fingerprint: string; nowMs: number; allowedTools?: readonly string[];
 }): RemoteMcpPreparedDeviceReview | null {
   if (!object(value) || !Number.isFinite(expected.nowMs)) return null;
-  const tools = value.allowedTools;
+  const tools = value.allowedTools, allowed = expected.allowedTools ?? remoteMcpScopes("status");
   if (value.protocol !== "katosync-remote-mcp-device-review-v1" || value.action !== "approve_device" ||
       !id(value.reviewId) || !target(value.targetClient) || value.targetClient.id !== expected.targetClientId ||
-      !isRemoteMcpReadOnlyScope(tools) || tools.length !== (expected.allowedTools ?? REMOTE_MCP_READ_TOOLS).length ||
-      !(expected.allowedTools ?? REMOTE_MCP_READ_TOOLS).every(tool => tools.includes(tool)) ||
+      !isRemoteMcpScope(tools) || tools.length !== allowed.length || !allowed.every(tool => tools.includes(tool)) ||
       !Number.isSafeInteger(value.expiresAt) || (value.expiresAt as number) <= expected.nowMs || (value.expiresAt as number) > expected.nowMs + 300_000 ||
       typeof value.deviceConsentExpiresAt !== "string" || !(Date.parse(value.deviceConsentExpiresAt) > expected.nowMs)) return null;
   const currentDevice = device(value.currentDevice);

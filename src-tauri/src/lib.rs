@@ -437,15 +437,17 @@ async fn remote_mcp_owner_snapshot(
 #[tauri::command]
 async fn remote_mcp_owner_request_client(
     client_id: uuid::Uuid,
-    include_git_status: Option<bool>,
+    level: String,
     include_terminal_profiles: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
+        let level = serde_json::from_value(serde_json::Value::String(level))
+            .map_err(|_| "REMOTE_MCP_LEVEL_INVALID".to_string())?;
         serde_json::to_value(
             remote_mcp_owner_review::remote_mcp_owner_request_client(
                 client_id,
-                include_git_status.unwrap_or(false),
+                level,
                 include_terminal_profiles.unwrap_or(false),
             )
             .await?,
@@ -454,7 +456,7 @@ async fn remote_mcp_owner_request_client(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (client_id, include_git_status, include_terminal_profiles);
+        let _ = (client_id, level, include_terminal_profiles);
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }
@@ -465,11 +467,16 @@ async fn remote_mcp_owner_prepare_decision(
     grant_id: String,
     expected_revision: String,
     factor_id: String,
+    level: Option<String>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "stage4j-qa")]
     {
         let action = serde_json::from_value(serde_json::Value::String(action))
             .map_err(|_| "REMOTE_MCP_ACTION_INVALID".to_string())?;
+        let level = level
+            .map(|level| serde_json::from_value(serde_json::Value::String(level)))
+            .transpose()
+            .map_err(|_| "REMOTE_MCP_LEVEL_INVALID".to_string())?;
         serde_json::to_value(
             remote_mcp_owner_review::remote_mcp_owner_prepare_decision(
                 client_id,
@@ -477,6 +484,7 @@ async fn remote_mcp_owner_prepare_decision(
                 grant_id,
                 expected_revision,
                 factor_id,
+                level,
             )
             .await?,
         )
@@ -484,7 +492,14 @@ async fn remote_mcp_owner_prepare_decision(
     }
     #[cfg(not(feature = "stage4j-qa"))]
     {
-        let _ = (client_id, action, grant_id, expected_revision, factor_id);
+        let _ = (
+            client_id,
+            action,
+            grant_id,
+            expected_revision,
+            factor_id,
+            level,
+        );
         Err("REMOTE_MCP_NOT_CONFIGURED".into())
     }
 }

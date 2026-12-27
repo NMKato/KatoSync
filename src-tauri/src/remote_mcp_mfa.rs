@@ -67,6 +67,12 @@ pub(super) fn validate_native_session(token: &str, owner: &str) -> Result<(), St
     Ok(())
 }
 
+/// The sign-in ends within three minutes, or cannot be read.
+pub(super) fn expires_soon(token: &str) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(true, |now| claims(token, now.as_secs() + 180).is_err())
+}
+
 fn check_rotation(
     old: &SessionClaims,
     new: &SessionClaims,
@@ -211,13 +217,16 @@ mod tests {
     const OWNER: &str = "bfb1ef9f-3433-40f0-8f0e-4d26391c4258";
     const SESSION: &str = "f87ab056-2ef0-4d50-99a4-802beded127a";
     fn token(aal: &str) -> String {
+        token_until(aal, 2000)
+    }
+    fn token_until(aal: &str, end: u64) -> String {
         format!(
             "e30.{}.c2ln",
             URL_SAFE_NO_PAD.encode(
                 serde_json::json!({
                     "iss":format!("{}/auth/v1",crate::KATOSYNC_AUTH_URL),
                     "sub":OWNER,"session_id":SESSION,"aud":"authenticated",
-                    "role":"authenticated","exp":2000,"aal":aal
+                    "role":"authenticated","exp":end,"aal":aal
                 })
                 .to_string()
             )
@@ -234,6 +243,13 @@ mod tests {
         new.session_id = OWNER.into();
         assert!(check_rotation(&old, &new, OWNER, OWNER).is_err());
         assert!(check_rotation(&old, &old, SESSION, OWNER).is_err());
+    }
+    #[test]
+    fn a_sign_in_is_renewed_when_less_than_three_minutes_are_left() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        assert!(!expires_soon(&token_until("aal1", now.as_secs() + 240)));
+        assert!(expires_soon(&token_until("aal1", now.as_secs() + 120)));
+        assert!(expires_soon("opaque"));
     }
     #[test]
     fn mfa_expired_and_noncanonical_sessions_are_rejected() {
