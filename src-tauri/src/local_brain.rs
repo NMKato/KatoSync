@@ -784,7 +784,10 @@ async fn grounded_chat_with_scope(
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(3))
-        .timeout(local_inference_timeout(cfg!(windows), image_data_url.is_some()))
+        .timeout(local_inference_timeout(
+            cfg!(windows),
+            image_data_url.is_some(),
+        ))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     // Human-readable model contract. The local E4B is not required to produce

@@ -40,8 +40,6 @@ mod app_command_scope;
 #[cfg(all(target_os = "macos", feature = "stage4j-qa"))]
 mod app_instance;
 mod context_pack;
-mod startup_blocking;
-mod runner_worktree;
 mod desktop_widget;
 mod github_app_auth;
 mod local_brain;
@@ -51,6 +49,8 @@ mod mesh_agent_bootstrap;
 mod mesh_device_presence;
 mod mesh_directory;
 mod mesh_enrollment_client;
+mod runner_worktree;
+mod startup_blocking;
 // Read-only owner-key registration gate; no direct IPC, listener or job grant.
 #[allow(dead_code)]
 mod mesh_enrollment_gate;
@@ -711,11 +711,23 @@ const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync";
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.github.login.qa";
 #[cfg(feature = "ux4-auth-qa")]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.ux4.qa";
-#[cfg(all(feature = "katoos-auth-qa", not(feature = "stage3x-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "katoos-auth-qa",
+    not(feature = "stage3x-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.auth.qa";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage3x-qa",
+    not(feature = "stage35-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage3x.qa";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage35-qa",
+    not(feature = "stage4j-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage35.qa";
 #[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage4j.qa";
@@ -727,11 +739,23 @@ const USER_AGENT: &str = "KatoSync/1.0.1";
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.sync";
 #[cfg(feature = "ux4-auth-qa")]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.ux4.qa.sync";
-#[cfg(all(feature = "github-login-qa", not(feature = "stage3x-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "github-login-qa",
+    not(feature = "stage3x-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.github.login.qa.sync";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage3x-qa",
+    not(feature = "stage35-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage3x.sync";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage35-qa",
+    not(feature = "stage4j-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage35.sync";
 #[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const LAUNCH_AGENT_ID: &str = "com.nmkato.katosync.meshqa.stage4j.sync";
@@ -768,7 +792,8 @@ pub(crate) fn native_owner_session_generation() -> u64 {
 pub(crate) fn invalidate_native_owner_session() {
     {
         let _publication = native_owner_publication_lock()
-            .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         SUPABASE_SESSION_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
     invalidate_native_owner_channels();
@@ -776,7 +801,8 @@ pub(crate) fn invalidate_native_owner_session() {
 fn begin_native_owner_logout(expected_generation: u64) -> Result<(), String> {
     {
         let _publication = native_owner_publication_lock()
-            .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if expected_generation != native_owner_session_generation()
             || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
         {
@@ -1966,7 +1992,10 @@ async fn supabase_session_status() -> Result<SupabaseSessionStatus, String> {
     })
     .await?;
     // A logout/account transition during the OS prompt invalidates the result.
-    Ok(session.unwrap_or(SupabaseSessionStatus { logged_in: false, email: None }))
+    Ok(session.unwrap_or(SupabaseSessionStatus {
+        logged_in: false,
+        email: None,
+    }))
 }
 
 fn supabase_session_status_inner() -> SupabaseSessionStatus {
@@ -3867,7 +3896,9 @@ async fn run_codex_task(
     // Datei-Modus erlaubt einen unsauberen Baum -> pre-existierende fremde Aenderungen merken,
     // damit der spaetere "ausserhalb geschrieben"-Check sie NICHT als Codex-Verstoss wertet.
     let pre_dirty: std::collections::HashSet<String> = if file_mode {
-        runner_worktree::worktree_paths(&repo_path)?.into_iter().collect()
+        runner_worktree::worktree_paths(&repo_path)?
+            .into_iter()
+            .collect()
     } else {
         std::collections::HashSet::new()
     };
@@ -4160,11 +4191,16 @@ async fn run_codex_task(
 
     let changed_files: Vec<String> = if file_mode {
         match runner_worktree::stage_file_results(
-            &repo_path, &result_rel, &pre_dirty, codex_error.is_none(),
+            &repo_path,
+            &result_rel,
+            &pre_dirty,
+            codex_error.is_none(),
         ) {
             Ok(paths) => paths,
             Err(error) => {
-                if codex_error.is_none() { codex_error = Some(error); }
+                if codex_error.is_none() {
+                    codex_error = Some(error);
+                }
                 Vec::new()
             }
         }
@@ -4177,7 +4213,14 @@ async fn run_codex_task(
         );
         git_capture_raw(
             &repo_path,
-            &["-c", "core.quotepath=false", "diff", "--cached", "-z", "--name-only"],
+            &[
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--cached",
+                "-z",
+                "--name-only",
+            ],
         )
         .unwrap_or_default()
         .split(|byte| *byte == 0)
@@ -4387,7 +4430,11 @@ async fn run_codex_task(
     // Fehlgeschlagene Laeufe behalten Arbeitsbaum, Index und Branches zur Pruefung.
     // Auch ein Kindprozess kann Commits erzeugt haben, obwohl commit hier None ist.
     if let Err(error) = runner_worktree::finish_worktree(
-        &repo_path, &default_branch, &branch, file_mode, commit.as_deref(),
+        &repo_path,
+        &default_branch,
+        &branch,
+        file_mode,
+        commit.as_deref(),
         final_status == "completed",
     ) {
         let _ = write_log("codex", &format!(
@@ -6599,7 +6646,10 @@ mod mesh_session_rotation_tests {
 // After issuer 401: only replace a rejected token if it is STILL the active
 // cache value. A second caller may already have refreshed it while we waited.
 // Never wipe a newer token; also never use a revoked grant twice concurrently.
-async fn replace_rejected_supabase_access_token(rejected: &str, expected_generation: u64) -> Result<String> {
+async fn replace_rejected_supabase_access_token(
+    rejected: &str,
+    expected_generation: u64,
+) -> Result<String> {
     let _session_guard = supabase_session_transition_lock().lock().await;
     if expected_generation != native_owner_session_generation()
         || SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)

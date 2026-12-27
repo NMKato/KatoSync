@@ -1125,20 +1125,56 @@ mod tests {
         let check = |device: &str, fingerprint: &str, revision: u64, code: &str, now: u64| {
             validate_review_confirmation(view, device, fingerprint, revision, code, now)
         };
-        assert!(check(&view.peer_device_id, &view.peer_fingerprint, view.expected_revision,
-            &view.comparison_code, 9_999).is_ok());
+        assert!(check(
+            &view.peer_device_id,
+            &view.peer_fingerprint,
+            view.expected_revision,
+            &view.comparison_code,
+            9_999
+        )
+        .is_ok());
         for code in ["", "ABCD-1234-5679", "abcd-1234-5678"] {
-            assert!(check(&view.peer_device_id, &view.peer_fingerprint,
-                view.expected_revision, code, 9_999).is_err());
+            assert!(check(
+                &view.peer_device_id,
+                &view.peer_fingerprint,
+                view.expected_revision,
+                code,
+                9_999
+            )
+            .is_err());
         }
-        assert!(check(&view.peer_device_id, &view.peer_fingerprint, view.expected_revision,
-            &view.comparison_code, 10_000).is_err());
-        assert!(check("different-device", &view.peer_fingerprint, view.expected_revision,
-            &view.comparison_code, 9_999).is_err());
-        assert!(check(&view.peer_device_id, "different-fingerprint", view.expected_revision,
-            &view.comparison_code, 9_999).is_err());
-        assert!(check(&view.peer_device_id, &view.peer_fingerprint, view.expected_revision + 1,
-            &view.comparison_code, 9_999).is_err());
+        assert!(check(
+            &view.peer_device_id,
+            &view.peer_fingerprint,
+            view.expected_revision,
+            &view.comparison_code,
+            10_000
+        )
+        .is_err());
+        assert!(check(
+            "different-device",
+            &view.peer_fingerprint,
+            view.expected_revision,
+            &view.comparison_code,
+            9_999
+        )
+        .is_err());
+        assert!(check(
+            &view.peer_device_id,
+            "different-fingerprint",
+            view.expected_revision,
+            &view.comparison_code,
+            9_999
+        )
+        .is_err());
+        assert!(check(
+            &view.peer_device_id,
+            &view.peer_fingerprint,
+            view.expected_revision + 1,
+            &view.comparison_code,
+            9_999
+        )
+        .is_err());
     }
 
     #[test]

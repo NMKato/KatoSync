@@ -23,11 +23,23 @@ const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync";
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.github.login.qa";
 #[cfg(feature = "ux4-auth-qa")]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.ux4.qa";
-#[cfg(all(feature = "katoos-auth-qa", not(feature = "stage3x-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "katoos-auth-qa",
+    not(feature = "stage3x-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.auth.qa";
-#[cfg(all(feature = "stage3x-qa", not(feature = "stage35-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage3x-qa",
+    not(feature = "stage35-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage3x.qa";
-#[cfg(all(feature = "stage35-qa", not(feature = "stage4j-qa"), not(feature = "ux4-auth-qa")))]
+#[cfg(all(
+    feature = "stage35-qa",
+    not(feature = "stage4j-qa"),
+    not(feature = "ux4-auth-qa")
+))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage35.qa";
 #[cfg(all(feature = "stage4j-qa", not(feature = "ux4-auth-qa")))]
 const KEYCHAIN_SERVICE: &str = "com.nmkato.katosync.katoos.stage4j.qa";
@@ -154,12 +166,12 @@ fn remember_verified_identity(
     publication: &Mutex<()>,
     is_current: impl FnOnce() -> bool,
 ) -> Result<String, AuthorityCheckError> {
-    let _publication = publication.lock().map_err(|_| {
-        AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar.")
-    })?;
-    let mut slot = identity.lock().map_err(|_| {
-        AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar.")
-    })?;
+    let _publication = publication
+        .lock()
+        .map_err(|_| AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar."))?;
+    let mut slot = identity
+        .lock()
+        .map_err(|_| AuthorityCheckError::denied("KatoSync-Sitzung nicht überprüfbar."))?;
     // Check under the same lock used to clear the identity at an account
     // transition. A delayed issuer result must never restore a cleared owner.
     if !is_current() || slot.as_deref().is_some_and(|previous| previous != uid) {
@@ -178,10 +190,14 @@ pub(crate) async fn verified_katosync_user_classified() -> Result<String, Author
     let mut token = zeroize::Zeroizing::new(crate::ensure_supabase_access_token().await.map_err(
         |error| AuthorityCheckError::from_session(&error, "Bitte zuerst bei KatoSync anmelden."),
     )?);
-    let is_current = || generation == crate::native_owner_session_generation()
-        && !crate::SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire);
+    let is_current = || {
+        generation == crate::native_owner_session_generation()
+            && !crate::SUPABASE_LOGOUT_PENDING.load(std::sync::atomic::Ordering::Acquire)
+    };
     if !is_current() {
-        return Err(AuthorityCheckError::denied("KatoSync-Konto während der Prüfung gewechselt."));
+        return Err(AuthorityCheckError::denied(
+            "KatoSync-Konto während der Prüfung gewechselt.",
+        ));
     }
     let mut response = Some(fetch_katosync_identity(token.as_str()).await?);
     let status = response.as_ref().expect("issuer result").status();
@@ -207,7 +223,9 @@ pub(crate) async fn verified_katosync_user_classified() -> Result<String, Author
         token.zeroize();
         *token = replacement;
         if !is_current() {
-            return Err(AuthorityCheckError::denied("KatoSync-Konto während der Prüfung gewechselt."));
+            return Err(AuthorityCheckError::denied(
+                "KatoSync-Konto während der Prüfung gewechselt.",
+            ));
         }
         response = Some(fetch_katosync_identity(token.as_str()).await?);
     }
@@ -227,7 +245,12 @@ pub(crate) async fn verified_katosync_user_classified() -> Result<String, Author
         .to_string();
     // Bind this issuer result to the session that started the request.
     // Logout/account switch clears ACTIVE_USER; late HTTP success cannot refill it.
-    remember_verified_identity(uid, active_user(), crate::native_owner_publication_lock(), is_current)
+    remember_verified_identity(
+        uid,
+        active_user(),
+        crate::native_owner_publication_lock(),
+        is_current,
+    )
 }
 
 #[cfg(test)]
@@ -264,9 +287,16 @@ mod verified_identity_generation_tests {
             generation.fetch_add(1, Ordering::AcqRel);
             logged_out.store(logout, Ordering::Release);
         }
-        *identity.lock().unwrap() = if logout { None } else { Some("new-owner".into()) };
+        *identity.lock().unwrap() = if logout {
+            None
+        } else {
+            Some("new-owner".into())
+        };
         release_tx.send(()).unwrap();
-        assert!(matches!(request.await.unwrap(), Err(AuthorityCheckError::Denied(_))));
+        assert!(matches!(
+            request.await.unwrap(),
+            Err(AuthorityCheckError::Denied(_))
+        ));
         assert_eq!(
             identity.lock().unwrap().as_deref(),
             if logout { None } else { Some("new-owner") }
@@ -287,9 +317,18 @@ mod verified_identity_generation_tests {
     fn current_issuer_result_preserves_account_continuity() {
         let identity = Mutex::new(None);
         let publication = Mutex::new(());
-        assert_eq!(remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(), "owner");
-        assert_eq!(remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(), "owner");
-        assert!(remember_verified_identity("other-owner".into(), &identity, &publication, || true).is_err());
+        assert_eq!(
+            remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            remember_verified_identity("owner".into(), &identity, &publication, || true).unwrap(),
+            "owner"
+        );
+        assert!(
+            remember_verified_identity("other-owner".into(), &identity, &publication, || true)
+                .is_err()
+        );
         assert_eq!(identity.lock().unwrap().as_deref(), Some("owner"));
     }
 
@@ -298,7 +337,10 @@ mod verified_identity_generation_tests {
         let identity = Mutex::new(None);
         let publication = Mutex::new(());
         let result = remember_verified_identity("owner".into(), &identity, &publication, || {
-            assert!(matches!(publication.try_lock(), Err(TryLockError::WouldBlock)));
+            assert!(matches!(
+                publication.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
             assert!(matches!(identity.try_lock(), Err(TryLockError::WouldBlock)));
             false
         });
