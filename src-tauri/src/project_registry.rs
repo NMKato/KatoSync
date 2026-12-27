@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod names;
+pub(crate) use names::{is_excluded_dir_name, is_secret_file_name};
+
 const MAX_DEPTH: usize = 3;
 const MAX_VISITED_DIRS: usize = 1500;
 const MAX_REPOS: usize = 80;
@@ -34,48 +37,7 @@ const MAX_DOCS: usize = 24;
 const MAX_REGISTRY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ICON_BYTES: u64 = 512 * 1024;
 
-// Spiegel von src/lib/projectExclusions.ts (EXCLUDED_DIR_NAMES). Versteckte Ordner sind generell tabu.
-const EXCLUDED_DIR_NAMES: &[&str] = &[
-    "node_modules",
-    "deriveddata",
-    "build",
-    "dist",
-    "out",
-    "target",
-    "pods",
-    "carthage",
-    "coverage",
-    "venv",
-    "__pycache__",
-    "__macosx",
-    "library",
-    "applications",
-    "secrets",
-    "private",
-    "keys",
-    "credentials",
-];
-
 // ===== Ausschluss-Regeln =====
-pub(crate) fn is_excluded_dir_name(name: &str) -> bool {
-    let lower = name.trim().to_lowercase();
-    lower.is_empty() || lower.starts_with('.') || EXCLUDED_DIR_NAMES.contains(&lower.as_str())
-}
-
-fn secret_file_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)(^\.env(\.|$)|secret|apikey|api_key|private_key|credential|\.pem$|\.key$|\.p12$|\.pfx$|\.p8$|\.cer$|\.crt$|\.jks$|\.keystore$|\.mobileprovision$|^id_(rsa|dsa|ecdsa|ed25519)|^\.npmrc$|^\.netrc$|^\.pypirc$|\.tfvars$)",
-        )
-        .expect("Secret-Dateiname-RegEx ist statisch gueltig")
-    })
-}
-
-pub(crate) fn is_secret_file_name(name: &str) -> bool {
-    secret_file_regex().is_match(name.trim())
-}
-
 pub(crate) fn has_secret_content(text: &str) -> bool {
     // Gleiche Muster wie der bestehende Scan (Quelle der Wahrheit in lib.rs).
     super::secret_regex().is_match(text)

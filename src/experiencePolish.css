@@ -176,7 +176,7 @@
 .remote-mcp-clients button:disabled { cursor: not-allowed; }
 .remote-mcp-clients strong { font-size: 14px; line-height: 1.5; }
 .remote-mcp-clients small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
-.remote-mcp-owner-heading { align-items: flex-start; gap: 12px 24px; }
+.remote-mcp-owner-heading { align-items: center; gap: 12px 24px; }
 .remote-mcp-owner-heading > div { min-width: 0; gap: 8px; }
 .remote-mcp-owner-heading strong { font-size: 16px; line-height: 1.5; }
 .remote-mcp-owner-card p { color: var(--text-muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -186,9 +186,23 @@
 .remote-mcp-owner-card .remote-mcp-owner-target dd { margin: 0; color: var(--text-label); font-size: 14px; line-height: 1.5; }
 .remote-mcp-owner-card .remote-mcp-owner-target dd small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .remote-mcp-owner-card .remote-mcp-owner-boundary { color: var(--text-muted); font-size: 12px; }
+.remote-mcp-owner-card .remote-mcp-owner-remind { padding: 12px 16px; border: 1px solid var(--experience-warning-line); border-radius: 12px; color: var(--text-label); background: var(--experience-warning-soft); }
+.remote-mcp-levels { min-width: 0; margin: 0; padding: 0; border: 0; }
+.remote-mcp-levels > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 8px; }
+/* Als Rasterfeld statt im Rahmen, damit die Überschrift mit dem Inhalt fluchtet. */
+.remote-mcp-owner-card .remote-mcp-git-projects legend { float: left; width: 100%; padding: 0; color: var(--text-label); font-size: 14px; font-weight: 700; line-height: 1.5; }
+.remote-mcp-levels legend { padding: 0 0 8px; color: var(--text-label); font-size: 14px; font-weight: 700; line-height: 1.5; }
+.remote-mcp-levels label[data-selected] { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px; border: 1px solid var(--experience-line); border-radius: 12px; background: var(--experience-muted); cursor: pointer; }
+.remote-mcp-levels:enabled label[data-selected]:hover { border-color: var(--experience-line-strong); background: var(--experience-hover); }
+.remote-mcp-levels label[data-selected="true"], .remote-mcp-levels:enabled label[data-selected="true"]:hover { border-color: var(--experience-accent); box-shadow: inset 0 0 0 1px var(--experience-accent); background: var(--experience-raised); }
+.remote-mcp-levels label > span { display: grid; gap: 4px; min-width: 0; }
+.remote-mcp-levels strong { color: var(--text-label); font-size: 14px; line-height: 1.5; }
+.remote-mcp-levels small { color: var(--text-muted); font-size: 12px; font-weight: 400; line-height: 1.5; }
+.remote-mcp-owner-card .remote-mcp-levels .remote-mcp-git-opt-in { margin-top: 8px; }
+.remote-mcp-levels:disabled label { cursor: default; opacity: .72; }
 .remote-mcp-owner-card .remote-mcp-owner-actions { gap: 12px; }
 .remote-mcp-owner-card .remote-mcp-owner-actions label { gap: 8px; color: var(--text-label); font-size: 13px; }
-.remote-mcp-owner-card :is(select, input:not([type="checkbox"])) { box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 10px 12px; border: 1px solid var(--experience-line-strong); border-radius: 10px; color: var(--text); background: var(--experience-muted); font-size: 14px; }
+.remote-mcp-owner-card :is(select, input:not([type="checkbox"], [type="radio"])) { box-sizing: border-box; min-height: 44px; max-width: 100%; padding: 10px 12px; border: 1px solid var(--experience-line-strong); border-radius: 10px; color: var(--text); background: var(--experience-muted); font-family: inherit; font-size: 14px; }
 .remote-mcp-owner-card .remote-mcp-owner-review { gap: 12px; padding: 16px; border-color: var(--experience-warning-line); border-radius: 12px; background: var(--experience-warning-soft); }
 .remote-mcp-owner-card .remote-mcp-owner-review :is(label, small) { color: var(--text-label); font-size: 13px; line-height: 1.6; }
 .remote-mcp-owner-card .remote-mcp-owner-review input { font-size: 18px; letter-spacing: .3em; }
@@ -196,16 +210,27 @@
 .remote-mcp-owner-card .remote-mcp-relay { gap: 12px; padding-top: 16px; }
 .remote-mcp-owner-card .remote-mcp-relay > strong { font-size: 14px; line-height: 1.5; }
 .remote-mcp-owner-card .remote-mcp-relay p[data-live="yes"],
-.remote-mcp-owner-card .remote-mcp-device[data-approved="yes"] { color: var(--experience-success); }
+.remote-mcp-owner-card .remote-mcp-device p[data-approved="yes"] { color: var(--experience-success); }
 .remote-mcp-owner-card :is(.remote-mcp-device, .remote-mcp-enrollment) { display: grid; gap: 12px; margin-top: 16px; padding-top: 16px; }
 .remote-mcp-owner-card .remote-mcp-enrollment > button { justify-self: start; }
 .remote-mcp-owner-card :is(.remote-mcp-device, .remote-mcp-enrollment) p { font-size: 13px; line-height: 1.6; }
 .remote-mcp-owner-card .remote-mcp-device code { font-size: 12px; line-height: 1.6; }
-.remote-mcp-owner-card .remote-mcp-git-projects { gap: 12px; padding: 16px; margin: 16px 0; border-color: var(--experience-line); border-radius: 12px; background: var(--experience-muted); }
+.remote-mcp-owner-card .remote-mcp-git-projects { gap: 12px; padding: 16px; margin: 0; border-color: var(--experience-line); border-radius: 12px; background: var(--experience-muted); }
 .remote-mcp-owner-card .remote-mcp-git-opt-in,
 .remote-mcp-owner-card .remote-mcp-git-projects label { gap: 12px; padding-block: 8px; font-size: 13px; line-height: 1.6; }
-.remote-mcp-owner-card input[type="checkbox"] { flex-shrink: 0; width: 18px; height: 18px; accent-color: var(--experience-accent); }
-.remote-mcp-owner-card .remote-mcp-git-projects small { color: var(--text-muted); font-size: 12px; opacity: 1; }
+.remote-mcp-owner-card input:is([type="checkbox"], [type="radio"]) { flex: 0 0 18px; width: 18px; height: 18px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: var(--experience-accent); }
+.remote-mcp-owner-card .remote-mcp-git-projects > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 0 16px; max-height: 264px; overflow-y: auto; }
+.remote-mcp-owner-card .remote-mcp-git-projects small { color: var(--text-muted); font-size: 12px; font-weight: 400; line-height: 1.5; opacity: 1; }
+.remote-mcp-readings { display: grid; gap: 8px; min-width: 0; }
+.remote-mcp-readings > strong { color: var(--text-label); font-size: 14px; line-height: 1.5; }
+.remote-mcp-readings ol { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; max-height: 264px; margin: 0; padding: 0; overflow-y: auto; border: 1px solid var(--experience-line); border-radius: 12px; background: var(--experience-muted); list-style: none; }
+.remote-mcp-readings li { display: grid; grid-column: 1 / -1; grid-template-columns: max-content minmax(0, 1fr) max-content; grid-template-columns: subgrid; align-items: baseline; gap: 4px 16px; padding: 8px 16px; color: var(--text-label); font-size: 13px; line-height: 1.5; }
+.remote-mcp-readings li + li { border-top: 1px solid var(--experience-line); }
+.remote-mcp-readings time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.remote-mcp-readings li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-mcp-readings code { margin-left: 8px; color: var(--text); font-size: 12px; }
+.remote-mcp-owner-card .remote-mcp-readings small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.remote-mcp-owner-card .remote-mcp-readings small[data-refused="true"] { color: var(--experience-warning); }
 
 .mode-gateway :is(button, a):focus-visible,
 .provider-manager :is(button, input, select, summary, a):focus-visible,
@@ -247,6 +272,9 @@
   .remote-mcp-owner-card .remote-mcp-owner-target { grid-template-columns: 1fr; }
   .remote-mcp-owner-card .remote-mcp-owner-actions { align-items: stretch; flex-direction: column; }
   .remote-mcp-owner-card .remote-mcp-owner-actions > button { width: 100%; }
+  .remote-mcp-readings li { grid-template-columns: max-content minmax(0, 1fr); }
+  .remote-mcp-readings li > span { grid-row: 2; grid-column: 1 / -1; }
+  .remote-mcp-readings li > small { text-align: right; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mode-gateway, .mode-gateway *,

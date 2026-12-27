@@ -2,13 +2,15 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useT, type TKey } from "../i18n";
-import { remoteMcpOwnerRecovery, type RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
+import { remoteMcpOwnerRecovery, remoteMcpScopeText, type RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
 import { isRemoteMcpCurrentDeviceApproved, isRemoteMcpCurrentDeviceExpired, parseRemoteMcpDeviceSnapshot, parseRemoteMcpPreparedDeviceReview,
   type RemoteMcpDeviceSnapshot, type RemoteMcpPreparedDeviceReview } from "../lib/remoteMcpDeviceReview";
 
-export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, targetClientId, factors, allowedTools, canInteract,
+export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, grantRevision, canRenew, targetClientId, factors, allowedTools, canInteract,
   refreshEpoch, onReady, onReviewBusy, onChanged }: {
   clientReady: boolean; clientGrantId: string | null; targetClientId: string | null;
+  /** Changes with every decision, also when a renewal moved the end of this device's approval. */
+  grantRevision: string | null; canRenew: boolean;
   factors: RemoteMcpOwnerSnapshot["factors"]; allowedTools: string[]; canInteract: boolean; refreshEpoch: number;
   onReady: (ready: boolean) => void; onReviewBusy: (busy: boolean) => void; onChanged: () => void;
 }) {
@@ -56,7 +58,7 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
     };
     // Read-only verification of exactly this app's existing Keychain registration.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientReady, clientGrantId, targetClientId, refreshEpoch, onReady, onReviewBusy]);
+  }, [clientReady, clientGrantId, grantRevision, targetClientId, refreshEpoch, onReady, onReviewBusy]);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1_000); return () => clearInterval(timer); }, []);
   useEffect(() => { onReady(clientReady && isRemoteMcpCurrentDeviceApproved(snapshot, now)); }, [snapshot, now, clientReady, onReady]);
   useEffect(() => { onReviewBusy(working || review !== null); }, [working, review, onReviewBusy]);
@@ -93,7 +95,7 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
     <strong>{t("remoteMcp.device.title")}</strong>
     <p role="status" data-approved={ready ? "yes" : "no"}>
       {t(!clientReady ? "remoteMcp.device.needsClient" : loading ? "remoteMcp.device.loading" : ready ? "remoteMcp.device.approved" :
-        isRemoteMcpCurrentDeviceExpired(snapshot, now) ? "remoteMcp.device.expired" : "remoteMcp.device.notApproved")}
+        !isRemoteMcpCurrentDeviceExpired(snapshot, now) ? "remoteMcp.device.notApproved" : canRenew ? "remoteMcp.device.extend" : "remoteMcp.device.expired")}
     </p>
     {snapshot ? <>
       <dl className="remote-mcp-owner-target">
@@ -114,7 +116,7 @@ export function RemoteMcpCurrentDevicePanel({ clientReady, clientGrantId, target
       <strong>{t("remoteMcp.device.confirmTitle")}</strong>
       <p>{review.currentDevice.name} · {review.targetClient.name}</p>
       <code>{review.currentDevice.fingerprint}</code>
-      <p>{t(review.allowedTools.includes("terminal.run_profile") ? "remoteMcp.owner.profileScope" : review.allowedTools.includes("git.status") ? "remoteMcp.owner.gitReadOnlyScope" : "remoteMcp.owner.readOnlyScope")}</p>
+      <p>{t(remoteMcpScopeText(review.allowedTools))}</p>
       <p>{t("remoteMcp.owner.reviewExpires", { seconds: Math.max(0, Math.ceil((review.expiresAt - now) / 1000)) })}</p>
       <label htmlFor="remote-mcp-device-totp">{t("remoteMcp.owner.code")}</label>
       <input id="remote-mcp-device-totp" type="password" inputMode="numeric" autoComplete="one-time-code"

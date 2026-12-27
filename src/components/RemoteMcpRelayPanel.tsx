@@ -4,8 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { RemoteMcpTerminalPanel } from "./RemoteMcpTerminalPanel";
 import type { RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
 import { useT, type TKey } from "../i18n";
-import { isRemoteMcpRelayLive, parseRemoteMcpRelaySnapshot, remoteMcpRelayActive, parseRemoteMcpProjectOptions,
-  type RemoteMcpRelaySnapshot, type RemoteMcpProjectOption } from "../lib/remoteMcpRelayState";
+import { isRemoteMcpRelayLive, parseRemoteMcpRelaySnapshot, remoteMcpRelayActive, remoteMcpRelayStale, parseRemoteMcpProjectOptions,
+  REMOTE_MCP_MAX_PROJECTS, type RemoteMcpReading, type RemoteMcpRelaySnapshot, type RemoteMcpProjectOption } from "../lib/remoteMcpRelayState";
 
 async function bounded<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -14,9 +14,26 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   })]); } finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-export function RemoteMcpRelayPanel({ clientId, clientName, canStart, refreshEpoch, allowGitStatus, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
+/** What chats asked this device, so that reading never happens unseen. */
+function RemoteMcpReadings({ readings }: { readings: RemoteMcpReading[] }) {
+  const { t, lang } = useT();
+  const time = new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const day = new Intl.DateTimeFormat(lang, { day: "2-digit", month: "2-digit" }), today = day.format(Date.now());
+  return <section className="remote-mcp-readings" aria-label={t("remoteMcp.reading.title")}>
+    <strong>{t("remoteMcp.reading.title")}</strong>
+    <ol tabIndex={0}>{readings.map((reading, index) => <li key={`${readings.length - index}-${reading.at}`}>
+      <time dateTime={new Date(reading.at).toISOString()}>{day.format(reading.at) === today ? "" : `${day.format(reading.at)} `}{time.format(reading.at)}</time>
+      <span title={reading.subject}>{t(`remoteMcp.reading.${reading.tool}`)}{reading.subject ? <code>{reading.subject}</code> : null}</span>
+      <small title={reading.projectId} data-refused={reading.errorCode !== null}>{reading.errorCode === null ? reading.projectId :
+        t(reading.errorCode === "PATH_PROTECTED" ? "remoteMcp.reading.protected" : "remoteMcp.reading.failed")}</small>
+    </li>)}</ol>
+  </section>;
+}
+
+export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, refreshEpoch, allowGitStatus, allowProjectRead, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
   /** Without a client the panel shows whether any connection is running and can end all of them. */
-  clientId: string | null; clientName: string; canStart: boolean; refreshEpoch: number; allowGitStatus: boolean; allowTerminalProfiles: boolean;
+  clientId: string | null; clientName: string; approved: boolean; canStart: boolean; refreshEpoch: number;
+  allowGitStatus: boolean; allowProjectRead: boolean; allowTerminalProfiles: boolean;
   factors: RemoteMcpOwnerSnapshot["factors"]; onTerminalBusy: (busy: boolean) => void; canReviewTerminal: boolean;
 }) {
   const { t } = useT();
@@ -39,7 +56,7 @@ export function RemoteMcpRelayPanel({ clientId, clientName, canStart, refreshEpo
     // The display clock must not lag behind the receipt, or a fresh connection looks lost.
     const readAt = Date.now(); setNow(readAt);
     setSnapshot(observed.state === "connected" && !isRemoteMcpRelayLive(observed, readAt)
-      ? { ...observed, state: "reconnecting", lastHeartbeatAt: null, expiresAt: null, readOnlyGitStatusEnabled: false, terminalProfilesEnabled: false, approvedProjectIds: [] } : observed);
+      ? remoteMcpRelayStale(observed) : observed);
     setUnavailable(false);
   };
   const fail = (operation: number) => {
@@ -83,7 +100,7 @@ export function RemoteMcpRelayPanel({ clientId, clientName, canStart, refreshEpo
   }, [allowGitStatus, refreshEpoch]);
   useEffect(() => {
     if (snapshot?.state === "connected" && !isRemoteMcpRelayLive(snapshot, now)) {
-      setSnapshot({ ...snapshot, state: "reconnecting", lastHeartbeatAt: null, expiresAt: null, readOnlyGitStatusEnabled: false, terminalProfilesEnabled: false, approvedProjectIds: [] });
+      setSnapshot(remoteMcpRelayStale(snapshot));
     }
   }, [snapshot, now]);
   const command = async (stop: boolean) => {
@@ -110,29 +127,31 @@ export function RemoteMcpRelayPanel({ clientId, clientName, canStart, refreshEpo
       {t(("remoteMcp.relay.state." + (unavailable ? "unavailable" : snapshot?.state ?? "idle")) as TKey)}
     </p>
     <p>{t("remoteMcp.relay.scope")}</p>
-    {allowGitStatus ? <fieldset className="remote-mcp-git-projects" disabled={busy || active || !canStart}>
-      <legend>{t("remoteMcp.relay.gitProjects")}</legend>
-      <small>{t("remoteMcp.relay.gitScope")}</small>
-      {projects.map(project => <label key={project.id}><input type="checkbox"
-        checked={selectedProjects.includes(project.id)} disabled={!selectedProjects.includes(project.id) && selectedProjects.length >= 8}
+    {approved && !allowGitStatus ? <small>{t("remoteMcp.relay.gitNeedsScope")}</small> : null}
+    {allowGitStatus && !active ? <fieldset className="remote-mcp-git-projects" disabled={busy || !canStart}>
+      <legend>{t("remoteMcp.relay.gitProjects", { count: REMOTE_MCP_MAX_PROJECTS })}</legend>
+      <small>{t(allowProjectRead ? "remoteMcp.relay.readScope" : "remoteMcp.relay.gitScope")}</small>
+      {projects.length ? <div>{projects.map(project => <label key={project.id}><input type="checkbox"
+        checked={selectedProjects.includes(project.id)} disabled={!selectedProjects.includes(project.id) && selectedProjects.length >= REMOTE_MCP_MAX_PROJECTS}
         onChange={event => setSelectedProjects(current => event.target.checked ? [...current, project.id] : current.filter(id => id !== project.id))} />
-        <span>{project.name}<small>{project.id}</small></span></label>)}
+        <span>{project.name}{project.id !== project.name ? <small>{project.id}</small> : null}</span></label>)}</div> : null}
       {!projects.length ? <p>{t(projectsUnavailable ? "remoteMcp.relay.projectsUnavailable" : "remoteMcp.relay.noProjects")}</p> : null}
-    </fieldset> : <small>{t("remoteMcp.relay.gitNeedsScope")}</small>}
+    </fieldset> : null}
     {allowTerminalProfiles ? <label className="remote-mcp-git-opt-in"><input type="checkbox"
       checked={enableTerminalProfiles} disabled={busy || active || !canStart}
       onChange={event => setEnableTerminalProfiles(event.target.checked)} />{t("remoteMcp.terminal.connectOptIn")}</label> : null}
-    {live && snapshot?.readOnlyGitStatusEnabled ? <p role="status">{t("remoteMcp.relay.gitActive", { projects: snapshot.approvedProjectIds.join(", ") })}</p> : null}
+    {live && snapshot?.readOnlyGitStatusEnabled ? <p role="status">{t(snapshot.projectToolsEnabled ? "remoteMcp.relay.readActive" : "remoteMcp.relay.gitActive", { projects: snapshot.approvedProjectIds.join(", ") })}</p> : null}
     <div className="remote-mcp-owner-actions">
-      <button type="button" className="secondary compact-button" disabled={busy || active || !canStart || (enableTerminalProfiles && !selectedProjects.length)}
-        onClick={() => void command(false)}>{t(allowTerminalProfiles && enableTerminalProfiles ? "remoteMcp.terminal.start" : allowGitStatus && selectedProjects.length ? "remoteMcp.relay.startGit" : "remoteMcp.relay.start")}</button>
+      {active ? null : <button type="button" className="secondary compact-button" disabled={busy || !canStart || (enableTerminalProfiles && !selectedProjects.length)}
+        onClick={() => void command(false)}>{t(allowTerminalProfiles && enableTerminalProfiles ? "remoteMcp.terminal.start" : !allowGitStatus || !selectedProjects.length ? "remoteMcp.relay.start" : allowProjectRead ? "remoteMcp.relay.startRead" : "remoteMcp.relay.startGit")}</button>}
       {active || busy || unavailable ? <button type="button" className="ghost compact-button" disabled={stopping}
         onClick={() => void command(true)}>{t("remoteMcp.relay.stop")}</button> : null}
     </div>
     {allowTerminalProfiles ? <RemoteMcpTerminalPanel clientId={clientId} clientName={clientName} active={live && !!snapshot?.terminalProfilesEnabled} connectionActive={active}
       projects={projects.filter(project => snapshot?.approvedProjectIds.includes(project.id))}
       factors={factors} canInteract={!busy && canReviewTerminal} onBusy={onTerminalBusy} /> : null}
-    {!canStart && !active ? <small>{t("remoteMcp.relay.needsClient")}</small> : null}
+    {snapshot?.readings.length ? <RemoteMcpReadings readings={snapshot.readings} /> : null}
+    {!approved && !active ? <small>{t("remoteMcp.relay.needsClient")}</small> : null}
     {unavailable || snapshot?.state === "blocked" || (snapshot?.state === "reconnecting" && snapshot.errorCode)
       ? <p role="alert">{t("remoteMcp.relay.recovery")}</p> : null}
   </section>;

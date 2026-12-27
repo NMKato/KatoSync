@@ -14,12 +14,15 @@ const TTL_MS: i64 = 15_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const JWS_TYP: &str = "katosync-rc67-duplex-relay+jws";
 const CONTRACT: &str = "rc67-beta-native-v1";
-const READ_ONLY_NAMES: &[&str] = &[
+pub(crate) const READ_ONLY_NAMES: &[&str] = &[
     "katosync_git_status",
     "katosync_mesh_peers",
     "katosync_list_directory",
     "katosync_read_file",
     "katosync_project_checkpoint",
+    "katosync_search",
+    "katosync_git_log",
+    "katosync_git_diff",
     // Eigenes festes CLI-Profil; allgemeine Shell-Tools bleiben ausgeschlossen.
     "katosync_run_terminal_profile",
 ];
@@ -173,6 +176,24 @@ pub(crate) fn sign_compact_wire_frame<T: Serialize>(
     pinned_key_id: &str,
     existing_device_key: &SigningKey,
 ) -> Result<String, &'static str> {
+    sign_wire_frame(frame, pinned_key_id, existing_device_key, 16_384)
+}
+
+/// Only the answer of a project tool may be larger. The connector accepts 64 KiB of it.
+pub(crate) fn sign_project_answer_frame<T: Serialize>(
+    frame: &T,
+    pinned_key_id: &str,
+    existing_device_key: &SigningKey,
+) -> Result<String, &'static str> {
+    sign_wire_frame(frame, pinned_key_id, existing_device_key, 65_536)
+}
+
+fn sign_wire_frame<T: Serialize>(
+    frame: &T,
+    pinned_key_id: &str,
+    existing_device_key: &SigningKey,
+    max_payload_bytes: usize,
+) -> Result<String, &'static str> {
     if !(8..=80).contains(&pinned_key_id.len())
         || !pinned_key_id
             .bytes()
@@ -187,7 +208,7 @@ pub(crate) fn sign_compact_wire_frame<T: Serialize>(
     };
     let header = serde_json::to_vec(&header).map_err(|_| "RC67_SERIALIZATION_FAILED")?;
     let payload = serde_json::to_vec(frame).map_err(|_| "RC67_SERIALIZATION_FAILED")?;
-    if payload.len() > 16_384 {
+    if payload.len() > max_payload_bytes {
         return Err("RC67_FRAME_TOO_LARGE");
     }
     let signing_input = format!(
@@ -299,6 +320,18 @@ mod tests {
             Err("RC67_CAPABILITY_NOT_ADMITTED")
         );
         assert!(sign_presence_jws(&context(&[]), &key).is_ok());
+    }
+
+    #[test]
+    fn rc69_only_the_answer_of_a_project_tool_may_be_larger() {
+        let key = SigningKey::from_bytes(&[66u8; 32]);
+        let id = "registered-device-key-01";
+        // A text in JSON is two quotation marks longer.
+        let text = |bytes: usize| "x".repeat(bytes - 2);
+        assert!(sign_compact_wire_frame(&text(16_384), id, &key).is_ok());
+        assert!(sign_compact_wire_frame(&text(16_385), id, &key).is_err());
+        assert!(sign_project_answer_frame(&text(65_536), id, &key).is_ok());
+        assert!(sign_project_answer_frame(&text(65_537), id, &key).is_err());
     }
 
     #[test]

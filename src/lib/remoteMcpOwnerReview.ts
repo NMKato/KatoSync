@@ -1,7 +1,9 @@
 // Created by NMKato Solutions
 // Public native receipts only. Credentials, server nonces and MFA challenges stay native.
-export const REMOTE_MCP_READ_TOOLS = ["devices.list", "device.status"] as const;
-export type RemoteMcpDecision = "approve_client" | "revoke_client";
+/** How far an approval goes. Every level includes the ones before it. */
+export const REMOTE_MCP_LEVELS = ["status", "git", "read", "run", "write"] as const;
+export type RemoteMcpLevel = typeof REMOTE_MCP_LEVELS[number];
+export type RemoteMcpDecision = "approve_client" | "revoke_client" | "renew_client";
 export interface RemoteMcpOwnerSnapshot {
   protocol: "katosync-remote-mcp-owner-v1";
   targetClient: { id: string; name: string };
@@ -10,6 +12,8 @@ export interface RemoteMcpOwnerSnapshot {
   canRequestClient: boolean;
   canApprove: boolean;
   canRevoke: boolean;
+  canRenew: boolean;
+  offeredLevels: RemoteMcpLevel[];
   requiresMfa: true;
   approvalState: string;
   revision: string | null;
@@ -24,6 +28,8 @@ export interface RemoteMcpPreparedReview {
   targetClient: { id: string; name: string };
   allowedTools: string[];
   expiresAt: number;
+  /** Until when a renewed approval would last. */
+  grantExpiresAt: number | null;
 }
 type GrantState = { status: "pending" | "approved"; expiresAt: string };
 export interface RemoteMcpListedClient {
@@ -40,17 +46,36 @@ const target = (value: unknown): value is { id: string; name: string } => object
 const grantState = (value: unknown): value is Record<string, unknown> & GrantState => object(value) &&
   (value.status === "pending" || value.status === "approved") &&
   typeof value.expiresAt === "string" && Number.isFinite(Date.parse(value.expiresAt));
-export const isRemoteMcpReadOnlyScope = (value: unknown): value is string[] => Array.isArray(value) &&
-  value.length >= 2 && value.length <= 4 && new Set(value).size === value.length &&
-  REMOTE_MCP_READ_TOOLS.every(tool => value.includes(tool)) &&
-  value.every(tool => ["devices.list", "device.status", "git.status", "terminal.run_profile"].includes(tool)) &&
-  (!value.includes("terminal.run_profile") || value.includes("git.status"));
+const SCOPES = ["devices.list", "device.status", "git.status", "project.read", "project.run", "project.write"];
+const WITH_TERMINAL = ["devices.list", "device.status", "git.status", "terminal.run_profile"];
+const exactly = (value: readonly unknown[], expected: readonly string[]) =>
+  value.length === expected.length && expected.every(scope => value.includes(scope));
+export const remoteMcpScopes = (level: RemoteMcpLevel): string[] => SCOPES.slice(0, REMOTE_MCP_LEVELS.indexOf(level) + 2);
+/** The level behind an approval, or null if this app cannot say what it allows. */
+export const remoteMcpLevel = (scopes: unknown): RemoteMcpLevel | null => !Array.isArray(scopes) ? null :
+  exactly(scopes, WITH_TERMINAL) ? "git" : REMOTE_MCP_LEVELS.find(level => exactly(scopes, remoteMcpScopes(level))) ?? null;
+export const isRemoteMcpScope = (value: unknown): value is string[] => remoteMcpLevel(value) !== null;
+/** The text that says exactly what an approval allows. */
+export const remoteMcpScopeText = (scopes: string[]) => scopes.includes("terminal.run_profile")
+  ? "remoteMcp.owner.profileScope" as const : `remoteMcp.level.${remoteMcpLevel(scopes) ?? "write"}.scope` as const;
+
+const DAY_MS = 86_400_000;
+const RENEWAL_DAYS = 29;
+/** The end of an approval for display, on its last day with the time. */
+export function remoteMcpEnd(end: string | number, nowMs: number, lang: string): string {
+  const at = new Date(end);
+  return new Intl.DateTimeFormat(lang, { dateStyle: "medium", ...(at.getTime() - nowMs < DAY_MS ? { timeStyle: "short" as const } : {}) }).format(at);
+}
+/** From here on the app asks for a renewal by itself. */
+export const remoteMcpEndsSoon = (end: string, nowMs: number): boolean => Date.parse(end) - nowMs < 5 * DAY_MS;
 
 export function parseRemoteMcpOwnerSnapshot(value: unknown): RemoteMcpOwnerSnapshot | null {
   if (!object(value) || value.protocol !== "katosync-remote-mcp-owner-v1" || !target(value.targetClient) ||
-      !isRemoteMcpReadOnlyScope(value.allowedTools) || value.requiresMfa !== true ||
+      !isRemoteMcpScope(value.allowedTools) || value.requiresMfa !== true ||
       value.deviceAccessEnabled !== false || value.remoteExecutionAllowed !== false ||
-      ![value.canRequestClient, value.canApprove, value.canRevoke].every(flag => typeof flag === "boolean") ||
+      ![value.canRequestClient, value.canApprove, value.canRevoke, value.canRenew].every(flag => typeof flag === "boolean") ||
+      !Array.isArray(value.offeredLevels) || !value.offeredLevels.length ||
+      value.offeredLevels.some((level, index) => level !== REMOTE_MCP_LEVELS[index]) ||
       typeof value.approvalState !== "string" || !/^[a-z_]{1,80}$/.test(value.approvalState) ||
       (value.revision !== null && (typeof value.revision !== "string" || !/^[A-Za-z0-9_-]{8,256}$/.test(value.revision))) ||
       !Array.isArray(value.factors) || value.factors.length > 10) return null;
@@ -69,11 +94,12 @@ export function parseRemoteMcpOwnerSnapshot(value: unknown): RemoteMcpOwnerSnaps
   }
   if ((value.canRequestClient && clientGrant !== null) ||
       (value.canApprove && (clientGrant?.status !== "pending" || !value.revision || !factors.length)) ||
-      (value.canRevoke && (clientGrant?.status !== "approved" || !value.revision || !factors.length))) return null;
+      ((value.canRevoke || value.canRenew) && (clientGrant?.status !== "approved" || !value.revision || !factors.length))) return null;
   return {
     protocol: "katosync-remote-mcp-owner-v1", targetClient: { id: value.targetClient.id, name: value.targetClient.name }, clientGrant,
     allowedTools: [...value.allowedTools], canRequestClient: value.canRequestClient as boolean,
     canApprove: value.canApprove as boolean, canRevoke: value.canRevoke as boolean,
+    canRenew: value.canRenew as boolean, offeredLevels: [...value.offeredLevels],
     requiresMfa: true, approvalState: value.approvalState, revision: value.revision as string | null,
     factors, deviceAccessEnabled: false, remoteExecutionAllowed: false,
   };
@@ -106,17 +132,19 @@ export function remoteMcpClientLabel(name: string, all: readonly (string | null)
 export function parseRemoteMcpPreparedReview(value: unknown, expected: {
   action: RemoteMcpDecision; targetClientId: string; nowMs: number; allowedTools?: readonly string[];
 }): RemoteMcpPreparedReview | null {
+  // Only a renewal has a new end, and only the agreed one.
+  const agreed = (end: unknown) => expected.action === "renew_client"
+    ? Number.isSafeInteger(end) && Math.abs(end as number - expected.nowMs - RENEWAL_DAYS * DAY_MS) <= DAY_MS : end === null;
   if (!object(value) || value.protocol !== "katosync-remote-mcp-review-v1" ||
       typeof value.reviewId !== "string" || !UUID.test(value.reviewId) ||
       value.action !== expected.action || !target(value.targetClient) ||
-      value.targetClient.id !== expected.targetClientId || !isRemoteMcpReadOnlyScope(value.allowedTools) ||
-      value.allowedTools.length !== (expected.allowedTools ?? REMOTE_MCP_READ_TOOLS).length ||
-      !(expected.allowedTools ?? REMOTE_MCP_READ_TOOLS).every(tool => (value.allowedTools as string[]).includes(tool)) ||
+      value.targetClient.id !== expected.targetClientId || !isRemoteMcpScope(value.allowedTools) ||
+      !exactly(value.allowedTools, expected.allowedTools ?? remoteMcpScopes("status")) || !agreed(value.grantExpiresAt) ||
       !Number.isSafeInteger(value.expiresAt) || (value.expiresAt as number) <= expected.nowMs ||
       (value.expiresAt as number) > expected.nowMs + 5 * 60_000) return null;
   return { protocol: "katosync-remote-mcp-review-v1", reviewId: value.reviewId,
     action: expected.action, targetClient: { id: value.targetClient.id, name: value.targetClient.name },
-    allowedTools: [...value.allowedTools], expiresAt: value.expiresAt as number };
+    allowedTools: [...value.allowedTools], expiresAt: value.expiresAt as number, grantExpiresAt: value.grantExpiresAt as number | null };
 }
 
 export function remoteMcpOwnerRecovery(cause: unknown): "login" | "changed" | "mfa" | "unavailable" {

@@ -16,6 +16,9 @@ on:
       - "src-tauri/Cargo.lock"
       - "src-tauri/src/lib.rs"
       - "qa/rc69-presence-harness/**"
+      - "src-tauri/src/remote_mcp_relay/**"
+      - "src-tauri/src/project_registry/**"
+      - "qa/project-tools-harness/**"
       - "tests/meshRc69PresenceWireContract.test.ts"
       - "tests/meshRc69ReadOnlyGitContract.test.ts"
       - "tests/meshRc69SignedResultContract.test.ts"
@@ -47,6 +50,8 @@ jobs:
           toolchain: "1.95.0"
       - name: Compile exact Desktop source and test RC67/RC69/RC70 native contracts
         run: cargo test --locked --manifest-path qa/rc69-presence-harness/Cargo.toml --lib
+      - name: Test project questions with real files and Git repositories
+        run: cargo test --locked --manifest-path qa/project-tools-harness/Cargo.toml --lib remote_mcp_relay
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

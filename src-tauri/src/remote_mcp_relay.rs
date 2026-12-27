@@ -1,4 +1,4 @@
-//! Private-beta outbound presence relay with separately opted-in Git status.
+//! Private-beta outbound presence relay with separately opted-in questions about projects.
 //! Ticket scope comes only from fixed-host HTTPS and is independently bound by
 //! a compiled Ed25519 server pin before any device signature is transmitted.
 use crate::mesh_rc67_presence_qa::{sign_presence_jws, PresenceContext};
@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -26,11 +26,21 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 mod git_status;
+mod project_contract;
+mod project_files;
+mod project_git;
+mod project_mask;
+mod project_session;
+mod project_tools;
 mod terminal_profile;
 
 const HOST: &str = "https://remote-mcp.katoos.de";
 const SOCKET: &str = "wss://remote-mcp.katoos.de/api/device-relay/socket";
 const FRESH_MS: u64 = 15_000;
+const PROJECT_SESSION_MS: u64 = 15 * 60_000;
+/// How long the connector lets a ticket wait to be used.
+const TICKET_MS: u64 = 30_000;
+const MAX_READINGS: usize = 30;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Serialize)]
@@ -43,8 +53,11 @@ pub(crate) struct RelayStatus {
     device_access_enabled: bool,
     remote_jobs_enabled: bool,
     read_only_git_status_enabled: bool,
+    project_tools_enabled: bool,
     approved_project_ids: Vec<String>,
     terminal_profiles_enabled: bool,
+    /// What chats have asked over this connection, latest first.
+    readings: Vec<project_session::Reading>,
 }
 impl RelayStatus {
     fn state(state: &str, error: Option<&str>) -> Self {
@@ -56,8 +69,10 @@ impl RelayStatus {
             device_access_enabled: false,
             remote_jobs_enabled: false,
             read_only_git_status_enabled: false,
+            project_tools_enabled: false,
             approved_project_ids: Vec::new(),
             terminal_profiles_enabled: false,
+            readings: Vec::new(),
         }
     }
 }
@@ -67,6 +82,7 @@ struct Runtime {
     deadline: Option<Instant>,
     task: Option<JoinHandle<()>>,
     terminal_scopes: Vec<crate::remote_mcp_terminal::Scope>,
+    readings: VecDeque<project_session::Reading>,
 }
 impl Runtime {
     fn idle(generation: u64) -> Self {
@@ -76,10 +92,17 @@ impl Runtime {
             deadline: None,
             task: None,
             terminal_scopes: Vec::new(),
+            readings: VecDeque::new(),
+        }
+    }
+    fn observed(&self) -> RelayStatus {
+        RelayStatus {
+            readings: self.readings.iter().cloned().collect(),
+            ..self.proven()
         }
     }
     /// A connection without a fresh proof is never reported as connected.
-    fn observed(&self) -> RelayStatus {
+    fn proven(&self) -> RelayStatus {
         if self.status.state == "connected" {
             let fresh = now_ms().is_ok_and(|now| {
                 self.status
@@ -139,6 +162,35 @@ fn now_ms() -> Result<u64, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .map_err(|_| "REMOTE_MCP_RELAY_CLOCK_INVALID".into())
+}
+/// This device's clock, corrected to the connector's. Both sides check the time in every
+/// signed message, and a device that is a minute off is common.
+#[derive(Clone, Copy)]
+struct Clock {
+    offset: i64,
+}
+impl Clock {
+    /// The connector issued the ticket between two local times. Only a time outside of
+    /// them shows that this clock is wrong.
+    fn from_ticket(ticket: &Ticket, asked: u64, answered: u64) -> Self {
+        let issued = ticket.ticket_expires_at_ms.saturating_sub(TICKET_MS);
+        // The end of an approval can shorten the ticket and hide when it was issued.
+        let known = ticket.ticket_expires_at_ms < ticket.expires_at_ms;
+        let offset = if known && !(asked..=answered).contains(&issued) {
+            (issued as i64).wrapping_sub(answered as i64)
+        } else {
+            0
+        };
+        Self { offset }
+    }
+    fn now(self) -> Result<u64, String> {
+        now_ms()?
+            .checked_add_signed(self.offset)
+            .ok_or_else(|| "REMOTE_MCP_RELAY_CLOCK_INVALID".into())
+    }
+    fn local(self, time: u64) -> u64 {
+        time.saturating_add_signed(self.offset.saturating_neg())
+    }
 }
 fn publish(link: Link, state: &str, error: Option<&str>) {
     let mut relays = relays();
@@ -207,8 +259,10 @@ fn publish_ack(
         device_access_enabled: false,
         remote_jobs_enabled: false,
         read_only_git_status_enabled: !project_ids.is_empty(),
+        project_tools_enabled: ticket.project_tools,
         approved_project_ids: project_ids.to_vec(),
         terminal_profiles_enabled: terminal,
+        readings: Vec::new(),
     };
     r.deadline = Some(Instant::now() + Duration::from_millis(expires - now));
     Ok(())
@@ -237,10 +291,13 @@ async fn reserve(client: Uuid) -> u64 {
         let mut relays = relays();
         relays.generation = relays.generation.wrapping_add(1);
         let generation = relays.generation;
-        (
-            generation,
-            relays.clients.insert(client, Runtime::idle(generation)),
-        )
+        let mut next = Runtime::idle(generation);
+        let mut old = relays.clients.remove(&client);
+        if let Some(old) = &mut old {
+            next.readings = std::mem::take(&mut old.readings);
+        }
+        relays.clients.insert(client, next);
+        (generation, old)
     };
     if let Some(old) = old {
         crate::remote_mcp_terminal::end_relay(old.generation);
@@ -510,6 +567,9 @@ struct Ticket {
     oauth_client_id: Option<Uuid>,
     #[serde(default)]
     authority_revision: Option<String>,
+    /// A longer connection for the questions in `project_session`.
+    #[serde(default)]
+    project_tools: bool,
 }
 impl Drop for Ticket {
     fn drop(&mut self) {
@@ -546,6 +606,11 @@ fn valid_ticket_with_profiles(
     } else {
         vec![git_status::TOOL]
     };
+    let longest = if t.project_tools {
+        PROJECT_SESSION_MS
+    } else {
+        45_000
+    };
     let digest = Sha256::digest(key.verifying_key().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -579,28 +644,27 @@ fn valid_ticket_with_profiles(
         || t.ticket_expires_at_ms <= now
         || t.ticket_expires_at_ms > t.expires_at_ms
         || t.expires_at_ms <= now
-        || t.expires_at_ms.saturating_sub(now) > 45_000
+        || t.expires_at_ms.saturating_sub(now) > longest
         || t.readmit_at_ms == 0
         || t.readmit_at_ms > t.expires_at_ms
     {
         return Err("REMOTE_MCP_RELAY_TICKET_INVALID".into());
     }
+    let tools_admitted = if projects.is_empty() {
+        t.native_tool_names.is_empty() && !t.project_tools
+    } else if t.project_tools {
+        !project_session::known_tools(t).is_empty()
+    } else {
+        t.native_tool_names == expected_names
+    };
+    let revision = t.authority_revision.as_deref();
     if t.admitted_project_ids.len() != projects.len()
         || t.admitted_project_ids.iter().collect::<HashSet<_>>().len() != projects.len()
         || projects
             .iter()
             .any(|project| !t.admitted_project_ids.contains(&project.id))
-        || if projects.is_empty() {
-            !t.native_tool_names.is_empty()
-        } else {
-            t.native_tool_names != expected_names
-                || t.authority_revision.as_ref().is_none_or(|revision| {
-                    revision.len() != 64
-                        || !revision
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
-        }
+        || !tools_admitted
+        || (!projects.is_empty() && !revision.is_some_and(git_status::valid_revision))
     {
         return Err("REMOTE_MCP_RELAY_TICKET_SCOPE_INVALID".into());
     }
@@ -704,7 +768,7 @@ fn verify_presence_ack(
     device_sequence: u64,
     last_server_sequence: u64,
     now: u64,
-    tool_names: &[String],
+    tool_names: &[&str],
 ) -> Result<crate::mesh_rc72_signed_server_qa::VerifiedServerNotice, String> {
     if packet.len() > 24_576 {
         return Err("REMOTE_MCP_RELAY_PACKET_INVALID".into());
@@ -744,6 +808,76 @@ fn verify_presence_ack(
     Ok(verified)
 }
 
+/// The connector ends every connection together with the sign-in. One that is about to
+/// expire is renewed first.
+async fn session_token(owner_generation: u64) -> Result<Zeroizing<String>, String> {
+    let denied = |error: anyhow::Error| {
+        let error =
+            crate::github_app_auth::AuthorityCheckError::from_session(&error, "safe session error");
+        if error.is_unavailable() {
+            "REMOTE_MCP_RELAY_UNAVAILABLE".to_string()
+        } else {
+            "REMOTE_MCP_RELAY_LOGIN_REQUIRED".to_string()
+        }
+    };
+    let token = crate::ensure_supabase_access_token().await;
+    let token = Zeroizing::new(token.map_err(denied)?);
+    if !crate::remote_mcp_mfa::expires_soon(&token) {
+        return Ok(token);
+    }
+    crate::replace_rejected_supabase_access_token(&token, owner_generation)
+        .await
+        .map(Zeroizing::new)
+        .map_err(denied)
+}
+
+/// What a connection for project questions needs from the running app.
+struct Live<'a> {
+    link: Link,
+    clock: Clock,
+    ticket: &'a Ticket,
+    projects: &'a [git_status::ApprovedProject],
+}
+impl project_session::Host for Live<'_> {
+    fn now(&self) -> Result<u64, String> {
+        self.clock.now()
+    }
+    fn current(&self) -> Result<(), String> {
+        self.link.current()
+    }
+    fn confirmed(&self, now: u64, expires: u64) -> Result<(), String> {
+        let (now, expires) = (self.clock.local(now), self.clock.local(expires));
+        publish_ack(self.link, now, expires, self.ticket, self.projects)
+    }
+    fn available(&self, project: &git_status::ApprovedProject) -> bool {
+        let registry = crate::project_registry::project_registry_load();
+        registry
+            .ok()
+            .flatten()
+            .is_some_and(|registry| git_status::verify_registered_root(&registry, project).is_ok())
+    }
+    fn answered(&self, reading: project_session::Reading) {
+        let mut relays = relays();
+        let runtime = relays.clients.get_mut(&self.link.client);
+        if let Some(r) = runtime.filter(|r| r.generation == self.link.generation) {
+            r.readings.push_front(project_session::Reading {
+                at: self.clock.local(reading.at),
+                ..reading
+            });
+            r.readings.truncate(MAX_READINGS);
+        }
+    }
+    fn work(
+        root: std::path::PathBuf,
+        call: project_contract::Call,
+        budget: project_contract::Budget,
+    ) -> impl std::future::Future<Output = Result<project_contract::Answer, project_contract::Failure>>
+           + Send
+           + 'static {
+        project_tools::run(root, call, budget)
+    }
+}
+
 async fn session(
     link: Link,
     projects: &[git_status::ApprovedProject],
@@ -767,23 +901,9 @@ async fn session(
         .map_err(|_| "REMOTE_MCP_RELAY_LOGIN_REQUIRED".to_string())?;
     let key = crate::mesh_identity::existing_identity(&owner_string)
         .map_err(|_| "REMOTE_MCP_RELAY_DEVICE_NOT_ENROLLED".to_string())?;
-    let token = Zeroizing::new(
-        tokio::time::timeout(AUTH_TIMEOUT, crate::ensure_supabase_access_token())
-            .await
-            .map_err(|_| "REMOTE_MCP_RELAY_TIMEOUT".to_string())?
-            .map_err(|error| {
-                if crate::github_app_auth::AuthorityCheckError::from_session(
-                    &error,
-                    "safe session error",
-                )
-                .is_unavailable()
-                {
-                    "REMOTE_MCP_RELAY_UNAVAILABLE".to_string()
-                } else {
-                    "REMOTE_MCP_RELAY_LOGIN_REQUIRED".to_string()
-                }
-            })?,
-    );
+    let token = tokio::time::timeout(AUTH_TIMEOUT, session_token(link.owner_generation))
+        .await
+        .map_err(|_| "REMOTE_MCP_RELAY_TIMEOUT".to_string())??;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -791,11 +911,12 @@ async fn session(
         .map_err(|_| "REMOTE_MCP_RELAY_UNAVAILABLE".to_string())?;
     let device = own_device(&client, &token, owner, &key).await?;
     link.current()?;
+    let asked = now_ms()?;
     let response = for_client(client.post(format!("{HOST}/api/device-relay/ticket")), Some(link.client))
         .bearer_auth(token.as_str())
         .json(&if projects.is_empty() { serde_json::json!({"deviceId":device}) }
             else {
-                let mut body = serde_json::json!({"deviceId":device,"projectIds":projects.iter().map(|project| &project.id).collect::<Vec<_>>()});
+                let mut body = serde_json::json!({"deviceId":device,"projectTools":true,"projectIds":projects.iter().map(|project| &project.id).collect::<Vec<_>>()});
                 if allow_terminal_profiles { body["allowTerminalProfiles"] = serde_json::Value::Bool(true); }
                 body
             })
@@ -807,22 +928,26 @@ async fn session(
     }
     let ticket: Ticket = serde_json::from_slice(&bounded_body(response).await?)
         .map_err(|_| "REMOTE_MCP_RELAY_RESPONSE_INVALID".to_string())?;
+    let clock = Clock::from_ticket(&ticket, asked, now_ms()?);
     valid_ticket_with_profiles(
         &ticket,
         link.client,
         owner,
         device,
         &key,
-        now_ms()?,
+        clock.now()?,
         projects,
         allow_terminal_profiles,
     )?;
     let renew_at = renewal_deadline(&ticket);
-    if now_ms()? >= renew_at {
+    if clock.now()? >= renew_at {
         // A nearly expired actor JWT may legitimately yield a short ticket.
         // Wait for that bounded expiry before re-verification/rotation, instead
         // of minting unused tickets in a tight loop or sending an overlong frame.
-        let wait = ticket.expires_at_ms.saturating_sub(now_ms()?).min(FRESH_MS);
+        let wait = ticket
+            .expires_at_ms
+            .saturating_sub(clock.now()?)
+            .min(FRESH_MS);
         tokio::time::sleep(Duration::from_millis(wait.saturating_add(100))).await;
         link.current()?;
         return Ok(());
@@ -858,11 +983,28 @@ async fn session(
         ticket.challenge_id,
         ticket.revoke_epoch,
         0,
-        now_ms()?,
+        clock.now()?,
     )
     .map_err(str::to_owned)?;
+    if ticket.project_tools {
+        let host = Live {
+            link,
+            clock,
+            ticket: &ticket,
+            projects,
+        };
+        let session = project_session::Session {
+            host,
+            client: link.client,
+            ticket: &ticket,
+            pin: &pin,
+            key: &key,
+            projects,
+        };
+        return project_session::run(session, socket, notice.server_sequence).await;
+    }
     let mut last_server_sequence = notice.server_sequence;
-    let start_wall = now_ms()?;
+    let start_wall = clock.now()?;
     let start_mono = Instant::now();
     let mut sequence = 1_u64;
     let tool_names: Vec<&str> = ticket
@@ -877,7 +1019,7 @@ async fn session(
     let mut pending_result: Option<(Uuid, u64, u64)> = None;
     loop {
         link.current()?;
-        let now = now_ms()?;
+        let now = clock.now()?;
         let elapsed = start_mono.elapsed().as_millis() as u64;
         if renewal_due(now, start_wall, elapsed, renew_at)? {
             let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
@@ -935,7 +1077,7 @@ async fn session(
             Ok(packet) => packet?,
             Err(_) => continue,
         };
-        let received = now_ms()?;
+        let received = clock.now()?;
         link.current()?;
         // A packet can arrive after the pre-read boundary check. Rotate the
         // expired session before interpreting it as an authority violation.
@@ -961,14 +1103,15 @@ async fn session(
                         device_sequence,
                         last_server_sequence,
                         received,
-                        &ticket.native_tool_names,
+                        &tool_names,
                     )?;
                     last_server_sequence = accepted.server_sequence;
                     lease_expires = accepted
                         .expires_at_ms
                         .min(ticket.expires_at_ms)
                         .min(sent.saturating_add(FRESH_MS));
-                    publish_ack(link, received, lease_expires, &ticket, projects)?;
+                    let (at, until) = (clock.local(received), clock.local(lease_expires));
+                    publish_ack(link, at, until, &ticket, projects)?;
                 }
                 Some("rc69.result.accepted") => {
                     let (request_id, device_sequence, _) = pending_result
@@ -1113,7 +1256,7 @@ async fn session(
                 terminal_profile::run(
                     project,
                     request.operation_id,
-                    remaining_execution_ms(execution_expires, now_ms()?)?,
+                    remaining_execution_ms(execution_expires, clock.now()?)?,
                 )
                 .await
                 .map_err(str::to_owned)?,
@@ -1122,14 +1265,14 @@ async fn session(
             NativeResult::Git(
                 git_status::read_status(
                     project,
-                    remaining_execution_ms(execution_expires, now_ms()?)?,
+                    remaining_execution_ms(execution_expires, clock.now()?)?,
                 )
                 .await
                 .map_err(str::to_owned)?,
             )
         };
         link.current()?;
-        let completed = now_ms()?;
+        let completed = clock.now()?;
         if completed >= execution_expires
             || start_wall
                 .saturating_add(start_mono.elapsed().as_millis() as u64)
@@ -1170,7 +1313,7 @@ async fn session(
         }
         .map_err(str::to_owned)?;
         link.current()?;
-        let sending = now_ms()?;
+        let sending = clock.now()?;
         if renewal_due(
             sending,
             start_wall,
@@ -1281,7 +1424,7 @@ mod tests {
             1,
             challenge.server_sequence,
             now + 1100,
-            &ticket.native_tool_names,
+            &[git_status::TOOL],
         )
         .unwrap();
         let authority = git_status::DispatchAuthority {
@@ -1511,6 +1654,115 @@ mod tests {
         assert!(check(&ticket, client).is_err());
     }
 
+    #[test]
+    fn a_wrong_clock_is_corrected_only_when_the_ticket_proves_it() {
+        let mut ticket: Ticket =
+            serde_json::from_value(connector_fixture()["ticket"].clone()).unwrap();
+        let issued = 1_800_000_000_000;
+        ticket.ticket_expires_at_ms = issued + TICKET_MS;
+        ticket.expires_at_ms = issued + 45_000;
+        let offset =
+            |ticket: &Ticket, asked, answered| Clock::from_ticket(ticket, asked, answered).offset;
+        // Issued between the question and the answer: nothing shows that this clock is wrong.
+        for (asked, answered) in [
+            (issued, issued),
+            (issued - 900, issued + 20),
+            (issued - 10, issued + 4_000),
+        ] {
+            assert_eq!(offset(&ticket, asked, answered), 0);
+        }
+        assert_eq!(offset(&ticket, issued - 120_300, issued - 120_000), 120_000);
+        assert_eq!(
+            offset(&ticket, issued + 600_000, issued + 600_400),
+            -600_400
+        );
+        let clock = Clock { offset: 120_000 };
+        assert_eq!(clock.local(issued), issued - 120_000);
+        let (before, now) = (now_ms().unwrap(), clock.now().unwrap());
+        assert!((before + 120_000..=now_ms().unwrap() + 120_000).contains(&now));
+        // The end of an approval shortens the ticket and hides when it was issued.
+        ticket.expires_at_ms = ticket.ticket_expires_at_ms;
+        assert_eq!(offset(&ticket, issued + 600_000, issued + 600_400), 0);
+    }
+
+    #[test]
+    fn a_project_ticket_lasts_longer_only_with_approved_projects_and_known_tools() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/beta4_native_read_wire.json"
+        ))
+        .unwrap();
+        let now = fixture["nowMs"].as_u64().unwrap();
+        let key = SigningKey::from_bytes(&[fixture["deviceSeedByte"].as_u64().unwrap() as u8; 32]);
+        let registry = serde_json::json!({"schemaVersion":1,"projects":[{"id":"katosync","rootPath":std::env::temp_dir(),"focus":{"status":"active"}}]});
+        let projects = git_status::approve_projects(&registry, &["katosync".into()]).unwrap();
+        let mut project = fixture["ticket"].clone();
+        for (name, value) in [
+            ("projectTools", serde_json::json!(true)),
+            (
+                "nativeToolNames",
+                serde_json::json!([
+                    "katosync_list_projects",
+                    "katosync_git_status",
+                    "katosync_read_file",
+                    "katosync_future"
+                ]),
+            ),
+            ("expiresAtMs", serde_json::json!(now + PROJECT_SESSION_MS)),
+            (
+                "readmitAtMs",
+                serde_json::json!(now + PROJECT_SESSION_MS - 60_000),
+            ),
+        ] {
+            project[name] = value;
+        }
+        let check = |ticket: &serde_json::Value, projects: &[git_status::ApprovedProject]| {
+            let ticket: Ticket = serde_json::from_value(ticket.clone()).unwrap();
+            valid_ticket(
+                &ticket,
+                ticket.owner_id,
+                ticket.device_id,
+                &key,
+                now,
+                projects,
+            )
+        };
+        check(&project, &projects).unwrap();
+        assert!(check(&project, &[]).is_err());
+        let ticket: Ticket = serde_json::from_value(project.clone()).unwrap();
+        assert_eq!(
+            project_session::known_tools(&ticket),
+            ["katosync_git_status", "katosync_read_file"]
+        );
+        assert_eq!(renewal_deadline(&ticket), now + PROJECT_SESSION_MS - 60_000);
+        for (name, value) in [
+            (
+                "expiresAtMs",
+                serde_json::json!(now + PROJECT_SESSION_MS + 1),
+            ),
+            ("projectTools", serde_json::json!(false)),
+            ("nativeToolNames", serde_json::json!([])),
+            ("nativeToolNames", serde_json::json!(["katosync_future"])),
+            ("admittedProjectIds", serde_json::json!(["other"])),
+            ("authorityRevision", serde_json::json!("short")),
+        ] {
+            let mut changed = project.clone();
+            changed[name] = value;
+            assert!(check(&changed, &projects).is_err(), "{name}");
+        }
+        // A ticket for less stays as short as before, and none answers questions without a project.
+        let mut plain = fixture["ticket"].clone();
+        check(&plain, &projects).unwrap();
+        plain["expiresAtMs"] = serde_json::json!(now + 45_001);
+        assert!(check(&plain, &projects).is_err());
+        let mut status = fixture["ticket"].clone();
+        for name in ["nativeToolNames", "admittedProjectIds"] {
+            status[name] = serde_json::json!([]);
+        }
+        check(&status, &[]).unwrap();
+        status["projectTools"] = serde_json::json!(true);
+        assert!(check(&status, &[]).is_err());
+    }
+
     #[tokio::test]
     async fn each_client_keeps_its_own_connection_until_sign_out() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -1561,9 +1813,46 @@ mod tests {
         }
 
         let second = connect(second.client).await;
+        // What a chat asked is shown in local time and stays visible over a restart.
+        let answered = |link, count: u64| {
+            let live = Live {
+                link,
+                clock: Clock { offset: 120_000 },
+                ticket: &ticket,
+                projects: &projects,
+            };
+            for at in 1..=count {
+                project_session::Host::answered(
+                    &live,
+                    project_session::Reading {
+                        at: 1_800_000_000_000 + at,
+                        tool: git_status::TOOL,
+                        project_id: "katosync".into(),
+                        subject: String::new(),
+                        error_code: None,
+                    },
+                );
+            }
+        };
+        let shown = |client| {
+            let readings = remote_mcp_relay_status(Some(client)).readings;
+            (readings.first().map(|reading| reading.at), readings.len())
+        };
+        answered(second, 35);
+        let expected = (Some(1_800_000_000_035 - 120_000), 30);
+        assert_eq!(shown(second.client), expected);
+        assert_eq!(shown(first.client), (None, 0));
+        remote_mcp_relay_stop(Some(second.client)).await;
+        answered(second, 1);
+        assert_eq!(shown(second.client), expected);
+        let second = connect(second.client).await;
+        assert_eq!(shown(second.client), expected);
+
         invalidate_owner_session();
         assert_eq!(state(None), "idle");
         assert!(second.current().is_err());
+        assert_eq!(shown(connect(second.client).await.client), (None, 0));
+        remote_mcp_relay_stop(None).await;
     }
 
     #[test]

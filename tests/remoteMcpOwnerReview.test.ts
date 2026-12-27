@@ -2,14 +2,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpOwnerRecovery } from "../src/lib/remoteMcpOwnerReview.ts";
+import { isRemoteMcpScope, parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
+  remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpScopes, remoteMcpScopeText, REMOTE_MCP_LEVELS } from "../src/lib/remoteMcpOwnerReview.ts";
+import de from "../src/i18n/locales/de.ts";
 const client = { id: "11111111-1111-4111-8111-111111111111", name: "ChatGPT KatoSync" };
 const grant = { id: "22222222-2222-4222-8222-222222222222", status: "pending", expiresAt: "2026-12-01T00:00:00Z" };
 const snapshot = { protocol: "katosync-remote-mcp-owner-v1", targetClient: client, clientGrant: grant,
   allowedTools: ["devices.list", "device.status"], canRequestClient: false, canApprove: true, canRevoke: false,
-  requiresMfa: true, approvalState: "review_required", revision: "revision_12345678",
+  canRenew: false, offeredLevels: ["status", "git", "read"], requiresMfa: true, approvalState: "review_required", revision: "revision_12345678",
   factors: [{ id: "33333333-3333-4333-8333-333333333333", friendlyName: "Authenticator" }],
   deviceAccessEnabled: false, remoteExecutionAllowed: false };
+
+const DAY = 86_400_000;
 
 test("owner review requires separate client target, MFA and exact read-only scope", () => {
   assert.ok(parseRemoteMcpOwnerSnapshot(snapshot));
@@ -18,7 +22,9 @@ test("owner review requires separate client target, MFA and exact read-only scop
     { requiresMfa: false }, { deviceAccessEnabled: true }, { remoteExecutionAllowed: true },
     { clientGrant: null }, { revision: null }, { factors: [] }, { canRequestClient: true },
     { targetClient: { ...client, id: "actor-is-not-target" } },
-    { canRevoke: true },
+    { canRevoke: true }, { canRenew: true }, { canRenew: undefined },
+    { offeredLevels: [] }, { offeredLevels: undefined }, { offeredLevels: ["git"] }, { offeredLevels: ["status", "read"] },
+    { offeredLevels: ["status", "status"] }, { offeredLevels: ["status", "git", "read", "run", "write", "delete"] },
   ]) assert.equal(parseRemoteMcpOwnerSnapshot({ ...snapshot, ...changed }), null);
 });
 test("pending-only server permits request display without inventing approval readiness", () => {
@@ -32,11 +38,11 @@ test("a prepared decision cannot change target, action, scope or bounded expiry"
   const now = 1_800_000_000_000;
   const expected = { action: "approve_client" as const, targetClientId: client.id, nowMs: now };
   const receipt = { protocol: "katosync-remote-mcp-review-v1", reviewId: grant.id,
-    action: "approve_client", targetClient: client, allowedTools: ["devices.list", "device.status"], expiresAt: now + 90_000 };
+    action: "approve_client", targetClient: client, allowedTools: ["devices.list", "device.status"], expiresAt: now + 90_000, grantExpiresAt: null };
   assert.ok(parseRemoteMcpPreparedReview(receipt, expected));
   for (const changed of [{ action: "revoke_client" }, { targetClient: { ...client, id: grant.id } },
     { allowedTools: ["remote.exec"] }, { expiresAt: now }, { expiresAt: now + 300_001 },
-    { expiresAt: Number.NaN }, { reviewId: "server-secret-nonce" }])
+    { expiresAt: Number.NaN }, { reviewId: "server-secret-nonce" }, { grantExpiresAt: now + 29 * DAY }, { grantExpiresAt: undefined }])
     assert.equal(parseRemoteMcpPreparedReview({ ...receipt, ...changed }, expected), null);
 });
 test("native-only private fields are discarded from public receipts", () => {
@@ -44,7 +50,7 @@ test("native-only private fields are discarded from public receipts", () => {
   assert.ok(sanitized); assert.equal("access_token" in sanitized, false); assert.equal("nonce" in sanitized, false); assert.equal("token" in sanitized.targetClient, false);
   const receipt = parseRemoteMcpPreparedReview({ protocol: "katosync-remote-mcp-review-v1", reviewId: grant.id,
     action: "approve_client", targetClient: client, allowedTools: ["devices.list", "device.status"],
-    expiresAt: 90_000, nonce: "private", authChallengeId: grant.id },
+    expiresAt: 90_000, grantExpiresAt: null, nonce: "private", authChallengeId: grant.id },
   { action: "approve_client", targetClientId: client.id, nowMs: 1 });
   assert.ok(receipt); assert.equal("nonce" in receipt, false); assert.equal("authChallengeId" in receipt, false);
 });
@@ -62,11 +68,60 @@ test("Git status is an explicit reviewed scope and cannot appear during a two-sc
     assert.equal(parseRemoteMcpOwnerSnapshot({ ...snapshot, allowedTools: bad }), null);
   const now = 1_800_000_000_000;
   const receipt = { protocol: "katosync-remote-mcp-review-v1", reviewId: grant.id,
-    action: "approve_client", targetClient: client, allowedTools, expiresAt: now + 90_000 };
+    action: "approve_client", targetClient: client, allowedTools, expiresAt: now + 90_000, grantExpiresAt: null };
   const expected = { action: "approve_client" as const, targetClientId: client.id, nowMs: now };
   assert.equal(parseRemoteMcpPreparedReview(receipt, expected), null);
   assert.deepEqual(parseRemoteMcpPreparedReview(receipt, { ...expected, allowedTools })?.allowedTools, allowedTools);
   assert.equal(parseRemoteMcpPreparedReview({ ...receipt, allowedTools: ["devices.list", "device.status"] }, { ...expected, allowedTools }), null);
+});
+test("every level is exactly the list of scopes that the native part and the service know", () => {
+  assert.deepEqual(REMOTE_MCP_LEVELS.map(level => remoteMcpScopes(level).length), [2, 3, 4, 5, 6]);
+  assert.deepEqual(remoteMcpScopes("write"), ["devices.list", "device.status", "git.status", "project.read", "project.run", "project.write"]);
+  const native = readFileSync(new URL("../src-tauri/src/remote_mcp_owner_review.rs", import.meta.url), "utf8");
+  const list = (name: string) => [...native.match(new RegExp(`const ${name}: \\[&str; \\d\\] = \\[([^\\]]*)\\]`))![1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(list("SCOPES"), remoteMcpScopes("write"));
+  assert.equal(remoteMcpLevel(list("WITH_TERMINAL")), "git");
+  assert.match(native, /const RENEWAL_DAYS: i64 = 29;/);
+  for (const level of REMOTE_MCP_LEVELS) {
+    const scopes = remoteMcpScopes(level);
+    assert.equal(remoteMcpLevel([...scopes].reverse()), level);
+    assert.equal(isRemoteMcpScope([...scopes, "project.delete"]), false);
+    assert.equal(isRemoteMcpScope([...scopes.slice(1), scopes[1]]), false);
+    assert.equal(remoteMcpScopeText(scopes), `remoteMcp.level.${level}.scope`);
+    assert.ok(de[remoteMcpScopeText(scopes)], level); assert.ok(de[`remoteMcp.level.${level}`], level);
+  }
+  assert.equal(remoteMcpScopeText(list("WITH_TERMINAL")), "remoteMcp.owner.profileScope");
+  for (const unknown of [null, "status", [], ["devices.list"], ["devices.list", "device.status", "project.read"], [...remoteMcpScopes("read"), "terminal.run_profile"]])
+    assert.equal(remoteMcpLevel(unknown), null);
+});
+test("a renewal is accepted only for the asked level and the agreed 29 days", () => {
+  const now = 1_800_000_000_000, end = now + 29 * DAY;
+  const receipt = { protocol: "katosync-remote-mcp-review-v1", reviewId: grant.id, action: "renew_client", targetClient: client,
+    allowedTools: remoteMcpScopes("read"), expiresAt: now + 90_000, grantExpiresAt: end };
+  const expected = { action: "renew_client" as const, targetClientId: client.id, nowMs: now, allowedTools: remoteMcpScopes("read") };
+  assert.equal(parseRemoteMcpPreparedReview(receipt, expected)?.grantExpiresAt, end);
+  assert.ok(parseRemoteMcpPreparedReview({ ...receipt, grantExpiresAt: end - DAY }, expected));
+  for (const changed of [{ grantExpiresAt: null }, { grantExpiresAt: end + DAY + 1 }, { grantExpiresAt: end - DAY - 1 }, { grantExpiresAt: "2027-01-25" },
+    { allowedTools: remoteMcpScopes("git") }, { allowedTools: remoteMcpScopes("run") }, { action: "approve_client" }])
+    assert.equal(parseRemoteMcpPreparedReview({ ...receipt, ...changed }, expected), null, JSON.stringify(changed));
+  for (const action of ["approve_client", "revoke_client"] as const)
+    assert.equal(parseRemoteMcpPreparedReview({ ...receipt, action }, { ...expected, action }), null);
+});
+test("only an approved client can be renewed, also after its end", () => {
+  const approved = { ...snapshot, clientGrant: { ...grant, status: "approved" }, canApprove: false, canRevoke: true, canRenew: true };
+  assert.equal(parseRemoteMcpOwnerSnapshot(approved)?.canRenew, true);
+  assert.equal(parseRemoteMcpOwnerSnapshot({ ...approved, canRevoke: false })?.canRenew, true);
+  assert.deepEqual(parseRemoteMcpOwnerSnapshot({ ...approved, offeredLevels: ["status"] })?.offeredLevels, ["status"]);
+  assert.equal(parseRemoteMcpOwnerSnapshot({ ...approved, clientGrant: { ...grant, status: "pending" }, canRevoke: false }), null);
+  assert.equal(parseRemoteMcpOwnerSnapshot({ ...approved, clientGrant: null, canRevoke: false }), null);
+});
+test("the end of an approval is a date, on its last day with the time, and is announced five days ahead", () => {
+  const end = "2027-01-24T12:00:00.000Z", at = Date.parse(end);
+  assert.match(remoteMcpEnd(end, at - 3 * DAY, "de"), /^24\.01\.2027$/);
+  assert.match(remoteMcpEnd(at, at - 3_600_000, "de"), /^24\.01\.2027, \d\d:00$/);
+  assert.equal(remoteMcpEndsSoon(end, at - 5 * DAY), false);
+  assert.equal(remoteMcpEndsSoon(end, at - 5 * DAY + 1), true);
+  assert.equal(remoteMcpEndsSoon(end, at + DAY), true);
 });
 test("the client list keeps the service order and shows no detail of an unavailable client", () => {
   const listed = { ...client, available: true, grant: { status: "approved", expiresAt: "2026-12-01T00:00:00Z", id: grant.id } };
