@@ -225,6 +225,8 @@
 .account-main-options:disabled label { cursor: not-allowed; }
 
 .account-device-notification { position: fixed; z-index: 150; right: 24px; bottom: 24px; display: flex; align-items: flex-start; gap: 12px; box-sizing: border-box; width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 20px; overflow-y: auto; border: 1px solid var(--experience-line-strong); border-radius: 16px; background: var(--experience-panel, var(--surface-raised)); box-shadow: var(--experience-dialog-shadow); color: var(--text); }
+/* A request of a device is more urgent than a reminder. */
+.remote-mcp-reminder:has(~ .account-device-notification) { display: none; }
 .account-device-notification > div { flex: 1; min-width: 0; }
 .account-device-notification strong { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .account-device-notification p { margin: 8px 0; color: var(--text-muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }

@@ -11,3 +11,5 @@ mod project_git;
 mod project_mask;
 #[path = "../../../src-tauri/src/remote_mcp_relay/project_tools.rs"]
 mod project_tools;
+#[path = "../../../src-tauri/src/remote_mcp_relay/remembered.rs"]
+mod remembered;

@@ -8,7 +8,7 @@ import { RemoteMcpCurrentDevicePanel } from "./RemoteMcpCurrentDevicePanel";
 import { RemoteMcpMfaEnrollmentPanel } from "./RemoteMcpMfaEnrollmentPanel";
 import { parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
   remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpScopes, remoteMcpScopeText, type RemoteMcpDecision, type RemoteMcpLevel,
-  type RemoteMcpListedClient, type RemoteMcpOwnerSnapshot, type RemoteMcpPreparedReview } from "../lib/remoteMcpOwnerReview";
+  type RemoteMcpListedClient, type RemoteMcpOwnerSnapshot, type RemoteMcpPreparedReview, REMOTE_MCP_APPROVAL_CHANGED } from "../lib/remoteMcpOwnerReview";
 
 /** Several clients, one card: each has its own approval, device consent and connection. */
 export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?: number }) {
@@ -19,7 +19,10 @@ export function RemoteMcpOwnerConsentCard({ refreshEpoch = 0 }: { refreshEpoch?:
   const [locked, setLocked] = useState(false);
   const [changes, setChanges] = useState(0);
   const [now, setNow] = useState(Date.now());
-  const onChanged = useCallback(() => setChanges(count => count + 1), []);
+  const onChanged = useCallback(() => {
+    setChanges(count => count + 1);
+    window.dispatchEvent(new Event(REMOTE_MCP_APPROVAL_CHANGED));
+  }, []);
   useEffect(() => {
     if (!enabled || !window.__TAURI_INTERNALS__) return;
     let active = true;

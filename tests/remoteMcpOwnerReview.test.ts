@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { isRemoteMcpScope, parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
-  remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpScopes, remoteMcpScopeText, REMOTE_MCP_LEVELS } from "../src/lib/remoteMcpOwnerReview.ts";
+  remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpRenewalsDue, remoteMcpScopes, remoteMcpScopeText, REMOTE_MCP_LEVELS } from "../src/lib/remoteMcpOwnerReview.ts";
 import de from "../src/i18n/locales/de.ts";
 const client = { id: "11111111-1111-4111-8111-111111111111", name: "ChatGPT KatoSync" };
 const grant = { id: "22222222-2222-4222-8222-222222222222", status: "pending", expiresAt: "2026-12-01T00:00:00Z" };
@@ -122,6 +122,28 @@ test("the end of an approval is a date, on its last day with the time, and is an
   assert.equal(remoteMcpEndsSoon(end, at - 5 * DAY), false);
   assert.equal(remoteMcpEndsSoon(end, at - 5 * DAY + 1), true);
   assert.equal(remoteMcpEndsSoon(end, at + DAY), true);
+});
+test("a reminder comes only for an approval that ends about now and can be renewed", async () => {
+  const now = Date.parse("2027-01-10T12:00:00Z"), second = { id: "44444444-4444-4444-8444-444444444444", name: "Claude KatoSync" };
+  const asked: unknown[] = [];
+  const due = (first: object, renewable = true, answers = client.id) => remoteMcpRenewalsDue(async (command, args) => {
+    asked.push([command, args]);
+    const end = (days: number) => new Date(now + days * DAY).toISOString();
+    if (command === "remote_mcp_owner_clients") return { protocol: "katosync-remote-mcp-clients-v1", clients: [
+      { ...client, available: true, grant: { status: "approved", expiresAt: end(4), ...first } },
+      { ...second, available: true, grant: { status: "approved", expiresAt: end(20) } },
+      { id: grant.id, name: null, available: false, grant: null }] };
+    return { ...snapshot, targetClient: { ...client, id: answers }, clientGrant: { ...grant, status: "approved" },
+      canApprove: false, canRevoke: true, canRenew: renewable };
+  }, now);
+  const at = (days: number) => ({ expiresAt: new Date(now + days * DAY).toISOString() });
+  assert.deepEqual(await due({}), [{ id: client.id, name: "ChatGPT", ...at(4) }]);
+  // The approval of the second client lasts long enough, so nobody asks for its details.
+  assert.deepEqual(asked, [["remote_mcp_owner_clients", undefined], ["remote_mcp_owner_snapshot", { clientId: client.id }]]);
+  assert.equal((await due(at(-4))).length, 1);
+  for (const nothing of [due(at(5)), due(at(-5)), due({ status: "pending" }), due({}, false), due({}, true, second.id)])
+    assert.deepEqual(await nothing, []);
+  await assert.rejects(remoteMcpRenewalsDue(async () => ({ clients: [] }), now));
 });
 test("the client list keeps the service order and shows no detail of an unavailable client", () => {
   const listed = { ...client, available: true, grant: { status: "approved", expiresAt: "2026-12-01T00:00:00Z", id: grant.id } };

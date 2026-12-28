@@ -68,6 +68,22 @@ export function remoteMcpEnd(end: string | number, nowMs: number, lang: string):
 }
 /** From here on the app asks for a renewal by itself. */
 export const remoteMcpEndsSoon = (end: string, nowMs: number): boolean => Date.parse(end) - nowMs < 5 * DAY_MS;
+/** Announces a change of an approval to everything else that shows it. */
+export const REMOTE_MCP_APPROVAL_CHANGED = "katosync:remote-mcp-approval-changed";
+export interface RemoteMcpRenewal { id: string; name: string; expiresAt: string }
+/** The approvals that end soon, or did a few days ago, and that can be renewed now. */
+export async function remoteMcpRenewalsDue(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>,
+  nowMs: number): Promise<RemoteMcpRenewal[]> {
+  const clients = parseRemoteMcpClients(await invoke("remote_mcp_owner_clients"));
+  if (!clients) throw new Error("invalid_native_receipt");
+  const names = clients.map(client => client.name), due: RemoteMcpRenewal[] = [];
+  for (const { id, name, grant } of clients) {
+    if (!name || grant?.status !== "approved" || Math.abs(Date.parse(grant.expiresAt) - nowMs) >= 5 * DAY_MS) continue;
+    const owner = parseRemoteMcpOwnerSnapshot(await invoke("remote_mcp_owner_snapshot", { clientId: id }));
+    if (owner?.targetClient.id === id && owner.canRenew) due.push({ id, name: remoteMcpClientLabel(name, names), expiresAt: grant.expiresAt });
+  }
+  return due;
+}
 
 export function parseRemoteMcpOwnerSnapshot(value: unknown): RemoteMcpOwnerSnapshot | null {
   if (!object(value) || value.protocol !== "katosync-remote-mcp-owner-v1" || !target(value.targetClient) ||

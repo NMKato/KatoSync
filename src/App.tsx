@@ -75,6 +75,7 @@ import { ProviderManager } from "./components/ProviderManager";
 import { uxCopy } from "./lib/uxCopy40";
 import { AccountMeshProvider } from "./contexts/AccountMeshContext";
 import { AccountDeviceNotifications } from "./components/AccountDevicesCard";
+import { RemoteMcpRenewalReminder } from "./components/RemoteMcpRenewalReminder";
 import { ProjectRegistryWorkspace } from "./components/ProjectRegistryWorkspace";
 import { MasterChatWorkspace } from "./components/MasterChatWorkspace";
 import type { GithubIssueHandoff } from "./lib/githubChatHandoff";
@@ -310,7 +311,7 @@ export default function App() {
   // Root-Modus: pro Sitzung erst ueber das Gateway gewaehlt; der zuletzt genutzte Modus ist lokal
   // gemerkt und im Gateway vorausgewaehlt.
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null>(null);
-  const [deviceFocusRequested, setDeviceFocusRequested] = useState(false);
+  const [connectionRequested, setConnectionRequested] = useState<"devices" | "mcp" | null>(null);
   const [rememberedMode, setRememberedMode] = useState<WorkspaceMode | null>(() => readRememberedMode(localStorage));
   // The only auto-resume attempt is at authenticated startup, not whenever a
   // user intentionally switches back to the workspace gateway.
@@ -550,23 +551,24 @@ export default function App() {
   };
 
   // Direkter Geräteeinstieg: nur navigieren; Registrierung und Freigabe bleiben explizit.
-  const openDevices = () => {
-    setDeviceFocusRequested(true);
+  const openConnection = (target: "devices" | "mcp") => {
+    setConnectionRequested(target);
     enterModeAt("agentSync", "agentProviders");
   };
+  const openDevices = () => openConnection("devices");
 
   useEffect(() => {
-    if (!deviceFocusRequested || workspaceMode !== "agentSync" || visibleStep !== "agentProviders" || licenseOpen) return;
+    if (!connectionRequested || workspaceMode !== "agentSync" || visibleStep !== "agentProviders" || licenseOpen) return;
     const frame = window.requestAnimationFrame(() => {
-      const target = document.getElementById("section-account-devices");
+      const target = document.getElementById(connectionRequested === "mcp" ? "ks40-mcp" : "section-account-devices");
       if (target) {
         target.focus({ preventScroll: true });
         target.scrollIntoView({ block: "start", behavior: "auto" });
-        setDeviceFocusRequested(false);
+        setConnectionRequested(null);
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [deviceFocusRequested, workspaceMode, visibleStep, licenseOpen]);
+  }, [connectionRequested, workspaceMode, visibleStep, licenseOpen]);
 
   const acceptLicense = () => {
     if (!licenseChecked) return;
@@ -1065,7 +1067,7 @@ export default function App() {
             <AgentSyncJobs vm={vm} onOpenMistralTasks={() => enterModeAt("mistral", "projectBoard")} />
           ) : null}
           {visibleStep === "agentProviders" ? <>
-            <ProviderManager vm={vm} onNavigate={handleStepSelect} onChatHandoff={handleGithubChatHandoff} openDevicesRequested={deviceFocusRequested} />
+            <ProviderManager vm={vm} onNavigate={handleStepSelect} onChatHandoff={handleGithubChatHandoff} openRequested={connectionRequested} />
           </> : null}
           {visibleStep === "agentMasterChat" ? <MasterChatWorkspace
             projects={vm.projects.registry.projects}
@@ -1729,6 +1731,7 @@ export default function App() {
       {vm.cloudPasswordPrompt ? <CloudPasswordDialog vm={vm} /> : null}
     </div>
       )}
+      {vm.sessionStatus.loggedIn ? <RemoteMcpRenewalReminder key={vm.sessionStatus.email ?? "signed-in-owner"} onOpen={() => openConnection("mcp")} /> : null}
       <AccountDeviceNotifications devicesVisible={workspaceMode === "agentSync" && visibleStep === "agentProviders"} onOpenDevices={openDevices} />
     </AccountMeshProvider>
   );

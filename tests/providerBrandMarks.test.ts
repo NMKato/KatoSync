@@ -55,7 +55,7 @@ test("Navigation and cockpit keep authentication and approval in their existing 
   assert.match(app, /className="ks40-nav-group-toggle"/);
   assert.match(app, /moreNavOpen/);
   assert.match(app, /className="ks40-settings-panel"/);
-  assert.match(app, /openDevicesRequested=\{deviceFocusRequested\}/);
+  assert.match(app, /openRequested=\{connectionRequested\}/);
   assert.match(providers, /<ConnectionCockpit/);
   assert.match(providers, /hidden=\{visibleDetail !== "devices"\}/);
   assert.match(providers, /hidden=\{visibleDetail !== "mcp"\}/);

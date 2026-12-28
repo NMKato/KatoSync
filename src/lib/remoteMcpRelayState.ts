@@ -18,6 +18,10 @@ export interface RemoteMcpRelaySnapshot {
   projectToolsEnabled: boolean;
   terminalProfilesEnabled: boolean;
   approvedProjectIds: string[];
+  /** What was selected last, also after the connection ended. */
+  selectedProjectIds: string[];
+  /** Whether KatoSync connects again on its own. */
+  remembered: boolean;
   readings: RemoteMcpReading[];
 }
 const ERROR_CODE = /^[A-Z0-9_]{1,120}$/;
@@ -40,10 +44,9 @@ export function parseRemoteMcpRelaySnapshot(value: unknown): RemoteMcpRelaySnaps
   }
   if (data.state === "connected" && (data.lastHeartbeatAt === null || data.expiresAt === null ||
       (data.expiresAt as number) <= (data.lastHeartbeatAt as number))) return null;
-  const gitEnabled = data.readOnlyGitStatusEnabled ?? false;
-  const projectIds = data.approvedProjectIds ?? [];
-  if (typeof gitEnabled !== "boolean" || !Array.isArray(projectIds) || projectIds.length > REMOTE_MCP_MAX_PROJECTS ||
-      new Set(projectIds).size !== projectIds.length || projectIds.some(id => !isRemoteMcpProjectId(id)) ||
+  const gitEnabled = data.readOnlyGitStatusEnabled ?? false, remembered = data.remembered ?? false;
+  const projectIds = parseProjectIds(data.approvedProjectIds), selectedIds = parseProjectIds(data.selectedProjectIds);
+  if (typeof gitEnabled !== "boolean" || typeof remembered !== "boolean" || !projectIds || !selectedIds ||
       gitEnabled !== (projectIds.length > 0) || (gitEnabled && data.state !== "connected")) return null;
   const terminalEnabled = data.terminalProfilesEnabled ?? false, toolsEnabled = data.projectToolsEnabled ?? false;
   if ([terminalEnabled, toolsEnabled].some(flag => typeof flag !== "boolean" || (flag && !gitEnabled))) return null;
@@ -53,7 +56,12 @@ export function parseRemoteMcpRelaySnapshot(value: unknown): RemoteMcpRelaySnaps
     lastHeartbeatAt: data.lastHeartbeatAt as number | null, expiresAt: data.expiresAt as number | null,
     errorCode: data.errorCode as string | null, deviceAccessEnabled: false, remoteJobsEnabled: false,
     readOnlyGitStatusEnabled: gitEnabled, projectToolsEnabled: toolsEnabled as boolean,
-    terminalProfilesEnabled: terminalEnabled as boolean, approvedProjectIds: [...projectIds], readings: readings as RemoteMcpReading[] };
+    terminalProfilesEnabled: terminalEnabled as boolean, approvedProjectIds: projectIds, selectedProjectIds: selectedIds,
+    remembered, readings: readings as RemoteMcpReading[] };
+}
+function parseProjectIds(value: unknown = []): string[] | null {
+  return Array.isArray(value) && value.length <= REMOTE_MCP_MAX_PROJECTS && new Set(value).size === value.length &&
+    value.every(isRemoteMcpProjectId) ? [...value] : null;
 }
 /** A receipt that is no longer fresh. What was asked before stays visible. */
 export function remoteMcpRelayStale(snapshot: RemoteMcpRelaySnapshot): RemoteMcpRelaySnapshot {

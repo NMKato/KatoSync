@@ -26,7 +26,7 @@ const EXECUTION_BUDGET_MS: u64 = 8_000;
 const MAX_GIT_BYTES: usize = 65_536;
 const DENIED: &str = "REMOTE_MCP_GIT_REQUEST_REJECTED";
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct ApprovedProject {
     pub id: String,
     pub(super) root: PathBuf,
