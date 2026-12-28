@@ -884,7 +884,7 @@ pub async fn remote_mcp_owner_confirm_decision(
     }
     check_generation(&pending.context)?;
     if pending.action == DecisionAction::RevokeClient {
-        crate::remote_mcp_relay::remote_mcp_relay_stop(Some(pending.target_client_id)).await;
+        crate::remote_mcp_relay::client_revoked(pending.target_client_id).await;
     } else {
         crate::remote_mcp_relay::try_refused_again();
     }

@@ -25,6 +25,11 @@ pub(crate) const READ_ONLY_NAMES: &[&str] = &[
     "katosync_git_diff",
     // Eigenes festes CLI-Profil; allgemeine Shell-Tools bleiben ausgeschlossen.
     "katosync_run_terminal_profile",
+    // Nur Befehle, die der Nutzer auf diesem Gerät Zeile für Zeile freigegeben hat.
+    "katosync_list_commands",
+    "katosync_run_command",
+    "katosync_read_output",
+    "katosync_stop_command",
 ];
 
 /// Values must come from a server-verified, current owner/tenant/client-grant

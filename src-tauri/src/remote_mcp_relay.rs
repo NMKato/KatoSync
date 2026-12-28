@@ -26,10 +26,13 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 mod git_status;
+mod process_tree;
+mod project_commands;
 mod project_contract;
 mod project_files;
 mod project_git;
 mod project_mask;
+mod project_runs;
 mod project_session;
 mod project_tools;
 mod remembered;
@@ -49,6 +52,8 @@ const RESTORE_EVERY: Duration = Duration::from_secs(20);
 const REFUSED_FOR: Duration = Duration::from_secs(10 * 60);
 /// Ends that wait early, once something on this device may have changed the answer.
 static ANSWER_MAY_DIFFER: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// What chats have started on this device.
+static RUNS: project_runs::Runs = project_runs::Runs::new();
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +74,8 @@ pub(crate) struct RelayStatus {
     selected_project_ids: Vec<String>,
     /// Whether KatoSync connects again on its own.
     remembered: bool,
+    /// Commands of this client that run right now, also without a connection.
+    running_commands: Vec<project_runs::Running>,
 }
 impl RelayStatus {
     fn state(state: &str, error: Option<&str>) -> Self {
@@ -86,6 +93,7 @@ impl RelayStatus {
             readings: Vec::new(),
             selected_project_ids: Vec::new(),
             remembered: false,
+            running_commands: Vec::new(),
         }
     }
 }
@@ -313,11 +321,13 @@ pub(crate) fn remote_mcp_relay_status(client: Option<Uuid>) -> RelayStatus {
         .unwrap_or_else(|| RelayStatus::state("idle", None));
     if let Ok(store) = remembered_store() {
         let kept = client.and_then(|client| store.read(client));
-        status.remembered = kept.is_some() || client.is_none() && !store.clients().is_empty();
+        let any = || !store.clients::<git_status::ApprovedProject>().is_empty();
+        status.remembered = kept.is_some() || client.is_none() && any();
         if let (Some(kept), true) = (kept, status.selected_project_ids.is_empty()) {
-            status.selected_project_ids = ids(kept.projects());
+            status.selected_project_ids = ids(kept.entries());
         }
     }
+    status.running_commands = RUNS.running(client);
     status
 }
 pub(crate) fn invalidate_owner_session() {
@@ -327,20 +337,44 @@ pub(crate) fn invalidate_owner_session() {
     }
     crate::remote_mcp_terminal::invalidate();
 }
-/// Nothing connects again on its own after the owner signed out.
+/// After the owner signed out nothing connects again on its own, and nothing they allowed
+/// goes on.
 pub(crate) fn forget_remembered() {
-    let _relays = relays();
-    if let Ok(store) = remembered_store() {
-        store
-            .clients()
-            .into_iter()
-            .for_each(|client| store.forget(client));
+    fn forget<T: remembered::Entry>(store: &remembered::Store) {
+        let clients = store.clients::<T>().into_iter();
+        clients.for_each(|client| store.forget::<T>(client));
     }
+    {
+        let _relays = relays();
+        if let Ok(store) = remembered_store() {
+            forget::<git_status::ApprovedProject>(&store);
+            forget::<project_commands::ApprovedCommand>(&store);
+        }
+    }
+    RUNS.clear();
+}
+/// A client that connects again later starts without any command.
+pub(crate) async fn client_revoked(client: Uuid) {
+    {
+        let _relays = relays();
+        if let Ok(store) = remembered_store() {
+            store.forget::<project_commands::ApprovedCommand>(client);
+        }
+    }
+    remote_mcp_relay_stop(Some(client)).await;
+}
+/// Before the app ends. Without a connection no chat starts anything new.
+pub(crate) async fn end_commands() {
+    invalidate_owner_session();
+    RUNS.stop_all().await;
 }
 /// Makes room for a new connection of this client, or for none. A decision of the owner
 /// also ends what was remembered. Only a restored connection goes on from there, and only
 /// if the owner has not decided otherwise in the meantime.
-async fn reserve(client: Uuid, restored: Option<&remembered::Remembered>) -> Option<u64> {
+async fn reserve(
+    client: Uuid,
+    restored: Option<&remembered::Remembered<git_status::ApprovedProject>>,
+) -> Option<u64> {
     let (generation, old) = {
         let mut relays = relays();
         let store = remembered_store().ok();
@@ -349,7 +383,7 @@ async fn reserve(client: Uuid, restored: Option<&remembered::Remembered>) -> Opt
                 return None;
             }
         } else if let Some(store) = store {
-            store.forget(client);
+            store.forget::<git_status::ApprovedProject>(client);
         }
         relays.generation = relays.generation.wrapping_add(1);
         let generation = relays.generation;
@@ -376,7 +410,8 @@ pub(crate) async fn remote_mcp_relay_stop(client: Option<Uuid>) -> RelayStatus {
     let ending: Vec<Uuid> = match client {
         Some(client) => vec![client],
         None => {
-            let kept = remembered_store().map(|store| store.clients());
+            let kept = remembered_store();
+            let kept = kept.map(|store| store.clients::<git_status::ApprovedProject>());
             let running = relays().clients.keys().copied().collect::<Vec<_>>();
             running
                 .into_iter()
@@ -387,13 +422,18 @@ pub(crate) async fn remote_mcp_relay_stop(client: Option<Uuid>) -> RelayStatus {
     for client in ending {
         reserve(client, None).await;
     }
+    RUNS.stop_where(|of, _| client.is_none_or(|client| client == of));
     remote_mcp_relay_status(client)
+}
+fn registry() -> Result<serde_json::Value, String> {
+    crate::project_registry::project_registry_load()
+        .ok()
+        .flatten()
+        .ok_or_else(|| "REMOTE_MCP_GIT_REGISTRY_INVALID".into())
 }
 pub(crate) async fn remote_mcp_relay_projects() -> Result<serde_json::Value, String> {
     let owner = crate::remote_mcp_owner_review::context(None).await?;
-    let registry = crate::project_registry::project_registry_load()
-        .map_err(|_| "REMOTE_MCP_GIT_REGISTRY_INVALID".to_string())?
-        .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
+    let registry = registry()?;
     let options = git_status::project_options(&registry).map_err(str::to_owned)?;
     crate::remote_mcp_owner_review::check_generation(&owner)?;
     serde_json::to_value(options).map_err(|_| "REMOTE_MCP_GIT_REGISTRY_INVALID".into())
@@ -427,10 +467,7 @@ pub(crate) fn terminal_review_scope(
         }
         scope
     };
-    let registry = crate::project_registry::project_registry_load()
-        .map_err(|_| "REMOTE_MCP_GIT_REGISTRY_INVALID".to_string())?
-        .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
-    let project = git_status::approve_projects(&registry, &[project_id.to_string()])
+    let project = git_status::approve_projects(&registry()?, &[project_id.to_string()])
         .map_err(str::to_owned)?;
     if project[0].root != scope.root {
         return Err("REMOTE_MCP_GIT_PROJECT_CHANGED".into());
@@ -453,10 +490,7 @@ pub(crate) async fn remote_mcp_relay_start(
     let projects = if project_ids.is_empty() {
         Vec::new()
     } else {
-        let registry = crate::project_registry::project_registry_load()
-            .map_err(|_| "REMOTE_MCP_GIT_REGISTRY_INVALID".to_string())?
-            .ok_or("REMOTE_MCP_GIT_REGISTRY_INVALID")?;
-        git_status::approve_projects(&registry, &project_ids).map_err(str::to_owned)?
+        git_status::approve_projects(&registry()?, &project_ids).map_err(str::to_owned)?
     };
     let link = Link {
         client,
@@ -465,6 +499,7 @@ pub(crate) async fn remote_mcp_relay_start(
             .ok_or("REMOTE_MCP_OWNER_CHANGED")?,
         owner_generation,
     };
+    RUNS.stop_where(|of, command| of == client && !projects.contains(&command.project));
     connect(link, projects, allow_terminal_profiles, remember)
 }
 fn connect(
@@ -492,6 +527,120 @@ fn begin(
     r.selected = selected;
     r.task = Some(tokio::spawn(work));
     Ok(r.status.clone())
+}
+
+/// The commands a client may start in one project, and what the project suggests.
+#[derive(Serialize)]
+pub(crate) struct ProjectCommands {
+    approved: Vec<ApprovedLine>,
+    suggestions: Vec<project_commands::Suggestion>,
+}
+#[derive(Serialize)]
+struct ApprovedLine {
+    id: String,
+    line: String,
+    folder: String,
+}
+pub(crate) enum CommandChange {
+    None,
+    Approve { line: String, folder: String },
+    Remove { id: String },
+}
+/// Only the owner changes these commands, here in the app. A chat has no tool for it.
+pub(crate) async fn remote_mcp_relay_commands(
+    client: Uuid,
+    project_id: String,
+    change: CommandChange,
+) -> Result<ProjectCommands, String> {
+    let generation = crate::native_owner_session_generation();
+    let (owner, key) = owner_and_key().await?;
+    let projects = git_status::approve_projects(&registry()?, &[project_id]);
+    let project = projects.map_err(str::to_owned)?.remove(0);
+    let commands = change_commands(owner, client, &key, generation, &project, change)?;
+    let suggested = tokio::task::spawn_blocking(move || project_commands::suggestions(&project));
+    let mut suggestions = suggested
+        .await
+        .map_err(|_| "REMOTE_MCP_COMMAND_UNAVAILABLE")?;
+    suggestions.retain(|new| {
+        !commands
+            .iter()
+            .any(|c| c.line == new.line && c.folder == new.folder)
+    });
+    let approved = commands.into_iter().map(|command| ApprovedLine {
+        id: command.id,
+        line: command.line,
+        folder: command.folder,
+    });
+    Ok(ProjectCommands {
+        approved: approved.collect(),
+        suggestions,
+    })
+}
+fn change_commands(
+    owner: Uuid,
+    client: Uuid,
+    key: &SigningKey,
+    generation: u64,
+    project: &git_status::ApprovedProject,
+    change: CommandChange,
+) -> Result<Vec<project_commands::ApprovedCommand>, String> {
+    // Two windows cannot overwrite each other, and a sign-out in between stays one.
+    let relays = relays();
+    if crate::native_owner_session_generation() != generation {
+        return Err("REMOTE_MCP_OWNER_CHANGED".into());
+    }
+    let mut commands = approved_commands(owner, client, key);
+    match change {
+        CommandChange::None => {}
+        CommandChange::Approve { line, folder } => {
+            let command = project_commands::approve(project, &line, &folder, &commands)?;
+            commands.push(command);
+            keep_commands(owner, client, key, &commands)?;
+        }
+        CommandChange::Remove { id } => {
+            let removed =
+                |c: &project_commands::ApprovedCommand| c.project == *project && c.id == id;
+            commands.retain(|command| !removed(command));
+            keep_commands(owner, client, key, &commands)?;
+            // A start holds the list of runs and then asks for the connection.
+            drop(relays);
+            RUNS.stop_where(|of, command| of == client && removed(command));
+        }
+    }
+    commands.retain(|command| command.project == *project);
+    Ok(commands)
+}
+fn approved_commands(
+    owner: Uuid,
+    client: Uuid,
+    key: &SigningKey,
+) -> Vec<project_commands::ApprovedCommand> {
+    let kept = remembered_store().ok().and_then(|store| store.read(client));
+    let kept = kept.filter(|kept| kept.proven(owner, client, &key.verifying_key()));
+    kept.map_or(Vec::new(), |kept| kept.entries().to_vec())
+}
+/// Nothing is allowed any more as soon as the connection was ended.
+fn approved_while(
+    link: Link,
+    owner: Uuid,
+    key: &SigningKey,
+) -> Vec<project_commands::ApprovedCommand> {
+    match link.current() {
+        Ok(()) => approved_commands(owner, link.client, key),
+        Err(_) => Vec::new(),
+    }
+}
+fn keep_commands(
+    owner: Uuid,
+    client: Uuid,
+    key: &SigningKey,
+    commands: &[project_commands::ApprovedCommand],
+) -> Result<(), String> {
+    let kept = remembered_store()?.keep(owner, client, commands, key);
+    kept.map_err(|_| "REMOTE_MCP_RELAY_STORE_UNAVAILABLE".into())
+}
+pub(crate) fn remote_mcp_relay_stop_command(run: Uuid) {
+    RUNS.stop(run);
 }
 
 /// Brings remembered connections back for as long as the app runs.
@@ -522,9 +671,9 @@ async fn restore(
     let owner_generation = crate::native_owner_session_generation();
     let store = remembered_store()?;
     let mut waiting = Vec::new();
-    for client in store.clients() {
+    for client in store.clients::<git_status::ApprovedProject>() {
         if let Some(kept) = store.read(client) {
-            if let Some(projects) = due(registry, client, kept.projects()) {
+            if let Some(projects) = due(registry, client, kept.entries()) {
                 waiting.push((client, kept, projects));
             }
         }
@@ -535,7 +684,7 @@ async fn restore(
     let (owner, key) = owner_and_key().await?;
     for (client, kept, projects) in waiting {
         if !kept.proven(owner, client, &key.verifying_key()) {
-            store.forget(client);
+            store.forget::<git_status::ApprovedProject>(client);
         } else if let Some(generation) = reserve(client, Some(&kept)).await {
             let link = Link {
                 client,
@@ -637,6 +786,10 @@ async fn supervise(
                 backoff = (backoff * 2).min(16);
             }
             Err(code) => {
+                // The approval may have ended on another device, and with it what it allowed.
+                if link.current().is_ok() {
+                    RUNS.stop_where(|of, _| of == link.client);
+                }
                 publish(link, "blocked", Some(&code));
                 return;
             }
@@ -1010,6 +1163,7 @@ struct Live<'a> {
     clock: Clock,
     ticket: &'a Ticket,
     projects: &'a [git_status::ApprovedProject],
+    key: &'a SigningKey,
 }
 impl project_session::Host for Live<'_> {
     fn now(&self) -> Result<u64, String> {
@@ -1030,25 +1184,58 @@ impl project_session::Host for Live<'_> {
             .is_some_and(|registry| git_status::verify_registered_root(&registry, project).is_ok())
     }
     fn answered(&self, reading: project_session::Reading) {
+        let done = match reading.tool {
+            "katosync_run_command" => Some("Befehl aus einem Chat"),
+            "katosync_stop_command" => Some("Von einem Chat beendet"),
+            _ => None,
+        };
+        if let Some(done) = done {
+            let result = reading.error_code.map(|code| format!(" ({code})"));
+            let (project, command) = (&reading.project_id, &reading.subject);
+            let result = result.unwrap_or_default();
+            let _ = crate::write_log("mcp", &format!("{done}: {project}, {command}{result}"));
+        }
         let mut relays = relays();
         let runtime = relays.clients.get_mut(&self.link.client);
         if let Some(r) = runtime.filter(|r| r.generation == self.link.generation) {
-            r.readings.push_front(project_session::Reading {
-                at: self.clock.local(reading.at),
-                ..reading
-            });
-            r.readings.truncate(MAX_READINGS);
+            list(&mut r.readings, reading, self.clock);
         }
     }
     fn work(
-        root: std::path::PathBuf,
+        &self,
+        project: &git_status::ApprovedProject,
         call: project_contract::Call,
         budget: project_contract::Budget,
     ) -> impl std::future::Future<Output = Result<project_contract::Answer, project_contract::Failure>>
            + Send
            + 'static {
-        project_tools::run(root, call, budget)
+        let (link, owner, key) = (self.link, self.ticket.owner_id, self.key.clone());
+        let chat = project_runs::Chat {
+            runs: &RUNS,
+            owner,
+            client: link.client,
+            approved: Box::new(move || approved_while(link, owner, &key)),
+        };
+        project_tools::run(chat, project.clone(), call, budget)
     }
+}
+
+/// Waiting for a command asks for its output again and again. That is one reading.
+fn list(
+    readings: &mut VecDeque<project_session::Reading>,
+    reading: project_session::Reading,
+    clock: Clock,
+) {
+    let at = clock.local(reading.at);
+    let reading = project_session::Reading { at, ..reading };
+    if readings
+        .front()
+        .is_some_and(|last| project_session::Reading { at, ..last.clone() } == reading)
+    {
+        readings.pop_front();
+    }
+    readings.push_front(reading);
+    readings.truncate(MAX_READINGS);
 }
 
 /// The owner as the sign-in service confirms them now, and the key of this device.
@@ -1175,6 +1362,7 @@ async fn session(
             clock,
             ticket: &ticket,
             projects,
+            key: &key,
         };
         let session = project_session::Session {
             host,
@@ -2116,32 +2304,39 @@ mod tests {
 
         let second = connect(second.client).await;
         // What a chat asked is shown in local time and stays visible over a restart.
+        let key = SigningKey::from_bytes(&[6; 32]);
         let answered = |link, count: u64| {
             let live = Live {
                 link,
                 clock: Clock { offset: 120_000 },
                 ticket: &ticket,
                 projects: &projects,
+                key: &key,
             };
             for at in 1..=count {
-                project_session::Host::answered(
-                    &live,
-                    project_session::Reading {
-                        at: 1_800_000_000_000 + at,
-                        tool: git_status::TOOL,
-                        project_id: "katosync".into(),
-                        subject: String::new(),
-                        error_code: None,
-                    },
-                );
+                // Waiting asks the same again and again, and that stays one entry.
+                for ago in [500, 0] {
+                    project_session::Host::answered(
+                        &live,
+                        project_session::Reading {
+                            at: 1_800_000_000_000 + at - ago,
+                            tool: git_status::TOOL,
+                            project_id: "katosync".into(),
+                            subject: at.to_string(),
+                            error_code: None,
+                        },
+                    );
+                }
             }
         };
         let shown = |client| {
             let readings = remote_mcp_relay_status(Some(client)).readings;
             (readings.first().map(|reading| reading.at), readings.len())
         };
+        answered(second, 3);
+        assert_eq!(shown(second.client), (Some(1_799_999_880_003), 3));
         answered(second, 35);
-        let expected = (Some(1_800_000_000_035 - 120_000), 30);
+        let expected = (Some(1_799_999_880_035), 30);
         assert_eq!(shown(second.client), expected);
         assert_eq!(shown(first.client), (None, 0));
         remote_mcp_relay_stop(Some(second.client)).await;
@@ -2155,6 +2350,124 @@ mod tests {
         assert!(second.current().is_err());
         assert_eq!(shown(connect(second.client).await.client), (None, 0));
         remote_mcp_relay_stop(None).await;
+    }
+
+    #[tokio::test]
+    async fn approved_commands_last_until_the_owner_takes_them_back() {
+        let _alone = ONE_AT_A_TIME.lock().await;
+        let folder = std::env::temp_dir().join(format!("katosync-approve-{}", Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let registry = serde_json::json!({"schemaVersion":1,"projects":[{"id":"katosync","rootPath":folder,"focus":{"status":"active"}}]});
+        let project = git_status::approve_projects(&registry, &["katosync".into()]);
+        let project = project.unwrap().remove(0);
+        let (owner, key) = (Uuid::new_v4(), SigningKey::from_bytes(&[7; 32]));
+        let [client, other] = [Uuid::new_v4(), Uuid::new_v4()];
+        const LONG: &str = "git -c 'alias.los=!sleep 60' los";
+        let change = |client, change| {
+            let now = crate::native_owner_session_generation();
+            let known = change_commands(owner, client, &key, now, &project, change)?;
+            Ok::<_, String>(known.into_iter().map(|c| c.id).collect::<Vec<_>>())
+        };
+        let known = |client| change(client, CommandChange::None).unwrap();
+        let approve = |client, line: &str| {
+            let (line, folder) = (line.to_owned(), String::new());
+            change(client, CommandChange::Approve { line, folder })
+        };
+        let connect = async |client| Link {
+            client,
+            generation: reserve(client, None).await.unwrap(),
+            owner_generation: crate::native_owner_session_generation(),
+        };
+        // Starts it the way a question of a chat does, over a connection that still stands.
+        let run = async |client, id: &str| {
+            let (link, key) = (connect(client).await, key.clone());
+            let chat = project_runs::Chat {
+                runs: &RUNS,
+                owner,
+                client,
+                approved: Box::new(move || approved_while(link, owner, &key)),
+            };
+            let input = serde_json::json!({"commandId":id,"waitSeconds":0});
+            let call = project_contract::Call::read("katosync_run_command", input).unwrap();
+            let budget = project_contract::Budget {
+                until: Instant::now() + Duration::from_secs(5),
+                stop: Default::default(),
+            };
+            let answer = project_tools::run(chat, project.clone(), call, budget).await;
+            answer.map(|_| ()).map_err(|failure| failure.code())
+        };
+        let running = |client| remote_mcp_relay_status(client).running_commands.len();
+        let ended = async |client| {
+            for _ in 0..500 {
+                if running(client) == 0 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("still running");
+        };
+
+        assert!(known(client).is_empty());
+        assert_eq!(approve(client, "git --version").unwrap(), ["git-version"]);
+        let long = "git-c-alias-los-sleep-60-los";
+        assert_eq!(approve(client, LONG).unwrap(), ["git-version", long]);
+        assert_eq!(
+            approve(client, LONG).unwrap_err(),
+            "REMOTE_MCP_COMMAND_KNOWN"
+        );
+        assert!(known(other).is_empty());
+        assert_eq!(run(other, long).await, Err("COMMAND_UNKNOWN"));
+        // Neither another owner nor another device can use the list.
+        assert!(approved_commands(Uuid::new_v4(), client, &key).is_empty());
+        assert!(approved_commands(owner, client, &SigningKey::from_bytes(&[8; 32])).is_empty());
+
+        // Without the approval its run ends as well.
+        assert_eq!(run(client, long).await, Ok(()));
+        assert_eq!([Some(client), None, Some(other)].map(running), [1, 1, 0]);
+        let removed = change(client, CommandChange::Remove { id: long.into() });
+        assert_eq!(removed.unwrap(), ["git-version"]);
+        ended(None).await;
+        assert_eq!(run(client, long).await, Err("COMMAND_UNKNOWN"));
+
+        // Ending the connection ends the run, but the approval stays for the next one.
+        for line in [LONG, "git status"] {
+            approve(client, line).unwrap();
+        }
+        approve(other, LONG).unwrap();
+        assert_eq!(run(client, long).await, Ok(()));
+        remote_mcp_relay_stop(Some(other)).await;
+        // Whatever was asked to end has ended by then.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(running(Some(client)), 1);
+        remote_mcp_relay_stop(Some(client)).await;
+        ended(Some(client)).await;
+        assert_eq!(known(client), ["git-version", long, "git-status"]);
+        let link = connect(client).await;
+        assert_eq!(approved_while(link, owner, &key).len(), 3);
+        remote_mcp_relay_stop(Some(client)).await;
+        assert!(approved_while(link, owner, &key).is_empty());
+        assert_eq!(run(client, long).await, Ok(()));
+        let id = remote_mcp_relay_status(Some(client)).running_commands[0].run_id;
+        remote_mcp_relay_stop_command(id);
+        ended(Some(client)).await;
+
+        // A revoked client starts from nothing, the other one keeps its commands.
+        assert_eq!(run(client, long).await, Ok(()));
+        client_revoked(client).await;
+        ended(Some(client)).await;
+        assert!(known(client).is_empty());
+        assert_eq!(known(other), [long]);
+
+        // After the sign-out nothing is left, and nothing is added for the last owner.
+        assert_eq!(run(other, long).await, Ok(()));
+        invalidate_owner_session();
+        forget_remembered();
+        ended(None).await;
+        assert!(known(other).is_empty());
+        let past = crate::native_owner_session_generation().wrapping_sub(1);
+        let late = change_commands(owner, client, &key, past, &project, CommandChange::None);
+        assert_eq!(late.unwrap_err(), "REMOTE_MCP_OWNER_CHANGED");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
