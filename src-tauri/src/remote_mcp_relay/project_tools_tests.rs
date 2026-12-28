@@ -1,6 +1,8 @@
 // Created by Nikolas Kato on 27.12.2026
 //! Every question against real files and real Git repositories in a temporary folder.
+use super::super::project_commands::{approve, ApprovedCommand};
 use super::super::project_mask::PLACEHOLDER;
+use super::super::project_runs::Runs;
 use super::*;
 use serde_json::{json, Value};
 use std::{
@@ -11,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+static RUNS: Runs = Runs::new();
 
 struct Repo(PathBuf);
 impl Drop for Repo {
@@ -100,12 +104,28 @@ impl Repo {
         self.git(&["commit", "-q", "--allow-empty", "-m", message]);
         self.git(&["rev-parse", "HEAD"])
     }
+    fn project(&self) -> ApprovedProject {
+        ApprovedProject {
+            id: "katosync".into(),
+            root: self.0.clone(),
+        }
+    }
     async fn within(&self, time: Duration, tool: &str, input: Value) -> Result<Value, Failure> {
+        self.with(&[], time, tool, input).await
+    }
+    async fn with(
+        &self,
+        commands: &[ApprovedCommand],
+        time: Duration,
+        tool: &str,
+        input: Value,
+    ) -> Result<Value, Failure> {
         let budget = Budget {
             until: Instant::now() + time,
             stop: Arc::new(AtomicBool::new(false)),
         };
-        let answer = run(self.0.clone(), Call::read(tool, input)?, budget).await?;
+        let call = Call::read(tool, input)?;
+        let answer = run(chat(commands), self.project(), call, budget).await?;
         let text = serde_json::to_string(&answer).unwrap();
         assert!(text.len() < 64_000, "{tool}: {} bytes", text.len());
         Ok(serde_json::from_str(&text).unwrap())
@@ -141,6 +161,15 @@ impl Repo {
     ) -> Result<Value, Failure> {
         let input = json!({"commit":commit,"base":base,"path":path,"startLine":1});
         self.ask("katosync_git_diff", input).await
+    }
+}
+fn chat(commands: &[ApprovedCommand]) -> Chat {
+    let commands = commands.to_vec();
+    Chat {
+        runs: &RUNS,
+        owner: Uuid::nil(),
+        client: Uuid::nil(),
+        approved: Box::new(move || commands.clone()),
     }
 }
 fn column(list: &Value, key: &str) -> Vec<String> {
@@ -1030,7 +1059,11 @@ async fn a_folder_that_is_not_the_top_of_its_repository_stays_closed() {
         stop: Arc::new(AtomicBool::new(false)),
     };
     for folder in [repo.0.join("src"), repo.0.join("fehlt")] {
-        let answer = run(folder.clone(), Call::GitStatus, budget()).await;
+        let project = ApprovedProject {
+            root: folder.clone(),
+            ..repo.project()
+        };
+        let answer = run(chat(&[]), project, Call::GitStatus, budget()).await;
         assert_eq!(
             answer.unwrap_err(),
             Failure::ProjectUnavailable,
@@ -1054,7 +1087,9 @@ async fn time_and_stop_end_the_work() {
         stop: Arc::new(AtomicBool::new(true)),
     };
     assert_eq!(
-        run(repo.0.clone(), call, budget).await.unwrap_err(),
+        run(chat(&[]), repo.project(), call, budget)
+            .await
+            .unwrap_err(),
         Failure::TimeLimit
     );
 }
@@ -1099,13 +1134,41 @@ async fn answers_match_the_examples_shared_with_the_connector() {
     repo.write("neu/ä.md", "neu\n");
     repo.git(&["init", "-q", "eigenes"]);
     repo.write("eigenes/a.txt", "anderes Repository\n");
+    let mut commands = Vec::new();
+    for (line, folder) in [
+        ("git ls-files", ""),
+        ("git rev-parse --verify --quiet weg", "src"),
+    ] {
+        commands.push(approve(&repo.project(), line, folder, &commands).unwrap());
+    }
     let shared = include_str!("../../tests/fixtures/project_tools_contract.json");
     let mut contract: Value = serde_json::from_str(shared).unwrap();
     let write = std::env::var_os("KATOSYNC_WRITE_CONTRACT");
+    // The examples know every run under one name and say nothing about its time.
+    const RUN: &str = "88888888-8888-4888-8888-888888888888";
+    let mut last_run = Value::Null;
     for example in contract["examples"].as_array_mut().unwrap() {
         let (tool, input) = (&example["toolName"], &example["arguments"]);
-        let (key, value) = match repo.ask(tool.as_str().unwrap(), input.clone()).await {
-            Ok(result) => ("result", result),
+        let mut asked = input.clone();
+        if asked["runId"] == RUN {
+            asked["runId"] = last_run.clone();
+        }
+        let time = Duration::from_secs(20);
+        let result = repo
+            .with(&commands, time, tool.as_str().unwrap(), asked)
+            .await;
+        let (key, value) = match result {
+            Ok(mut result) => {
+                let runs = result["runs"].as_array().map_or(0, Vec::len);
+                for at in 0..runs {
+                    same_every_time(&mut result["runs"][at], RUN);
+                }
+                if !result["runId"].is_null() {
+                    last_run = result["runId"].clone();
+                    same_every_time(&mut result, RUN);
+                }
+                ("result", result)
+            }
             Err(failure) => ("error", json!(failure.code())),
         };
         let today = json!({"toolName":tool,"arguments":input,key:value});
@@ -1115,4 +1178,9 @@ async fn answers_match_the_examples_shared_with_the_connector() {
     if let Some(file) = write {
         fs::write(file, format!("{contract:#}\n")).unwrap();
     }
+}
+fn same_every_time(run: &mut Value, id: &str) {
+    run["runId"] = json!(id);
+    run["ago"] = json!(0);
+    run["seconds"] = json!(0);
 }

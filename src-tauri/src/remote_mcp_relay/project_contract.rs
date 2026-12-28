@@ -10,14 +10,19 @@ use std::{
     },
     time::Instant,
 };
+use uuid::Uuid;
 
-pub(super) const TOOLS: [&str; 6] = [
+pub(super) const TOOLS: [&str; 10] = [
     "katosync_git_status",
     "katosync_list_directory",
     "katosync_read_file",
     "katosync_search",
     "katosync_git_log",
     "katosync_git_diff",
+    "katosync_list_commands",
+    "katosync_run_command",
+    "katosync_read_output",
+    "katosync_stop_command",
 ];
 /// The connector accepts 64 KiB of JSON. The parts of one answer stay below that together:
 /// its text or longest list, a shorter list next to the text, and everything in total.
@@ -40,6 +45,11 @@ pub(super) enum Failure {
     InvalidPattern,
     UnknownRevision,
     TimeLimit,
+    CommandUnknown,
+    CommandRunning,
+    TooManyRuns,
+    RunUnknown,
+    ProgramMissing,
     ProjectUnavailable,
     LocalError,
 }
@@ -56,6 +66,11 @@ impl Failure {
             Self::InvalidPattern => "INVALID_PATTERN",
             Self::UnknownRevision => "UNKNOWN_REVISION",
             Self::TimeLimit => "TIME_LIMIT",
+            Self::CommandUnknown => "COMMAND_UNKNOWN",
+            Self::CommandRunning => "COMMAND_RUNNING",
+            Self::TooManyRuns => "TOO_MANY_RUNS",
+            Self::RunUnknown => "RUN_UNKNOWN",
+            Self::ProgramMissing => "PROGRAM_MISSING",
             Self::ProjectUnavailable => "PROJECT_UNAVAILABLE",
             Self::LocalError => "LOCAL_ERROR",
         }
@@ -121,6 +136,26 @@ pub(super) struct GitDiff {
     pub start_line: usize,
 }
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RunCommand {
+    pub command_id: String,
+    pub wait_seconds: u64,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ReadOutput {
+    pub run_id: Uuid,
+    /// The last lines without it.
+    pub start_line: Option<usize>,
+    pub max_lines: usize,
+    pub wait_seconds: u64,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct StopCommand {
+    pub run_id: Uuid,
+}
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
@@ -132,6 +167,10 @@ pub(super) enum Call {
     Search(Search),
     GitLog(GitLog),
     GitDiff(GitDiff),
+    ListCommands,
+    RunCommand(RunCommand),
+    ReadOutput(ReadOutput),
+    StopCommand(StopCommand),
 }
 impl Call {
     /// The connector already checked and completed the arguments. The device checks them
@@ -141,6 +180,7 @@ impl Call {
             serde_json::from_value(value).map_err(|_| Failure::LocalError)
         }
         let line = 1..=10_000_000;
+        let wait = 0..=40;
         let (call, valid) = match tool {
             "katosync_git_status" => {
                 let Nothing {} = read(arguments)?;
@@ -185,6 +225,24 @@ impl Call {
                     && line.contains(&input.start_line);
                 (Self::GitDiff(input), valid)
             }
+            "katosync_list_commands" => {
+                let Nothing {} = read(arguments)?;
+                (Self::ListCommands, true)
+            }
+            // The name is looked up in the approved commands and goes nowhere else.
+            "katosync_run_command" => {
+                let input: RunCommand = read(arguments)?;
+                let valid = wait.contains(&input.wait_seconds);
+                (Self::RunCommand(input), valid)
+            }
+            "katosync_read_output" => {
+                let input: ReadOutput = read(arguments)?;
+                let valid = input.start_line.is_none_or(|start| line.contains(&start))
+                    && (1..=2_000).contains(&input.max_lines)
+                    && wait.contains(&input.wait_seconds);
+                (Self::ReadOutput(input), valid)
+            }
+            "katosync_stop_command" => (Self::StopCommand(read(arguments)?), true),
             _ => return Err(Failure::LocalError),
         };
         if valid {
@@ -197,7 +255,9 @@ impl Call {
     /// What the call was about, for the list of recent calls in the app.
     pub(super) fn subject(&self) -> &str {
         match self {
-            Self::GitStatus => "",
+            // For a run its answer names the command.
+            Self::GitStatus | Self::ListCommands | Self::ReadOutput(_) | Self::StopCommand(_) => "",
+            Self::RunCommand(input) => &input.command_id,
             Self::ListDirectory(input) => &input.path,
             Self::ReadFile(input) => &input.path,
             Self::Search(input) => &input.query,
@@ -242,6 +302,8 @@ pub(super) enum Answer {
     Search(SearchAnswer),
     GitLog(LogAnswer),
     GitDiff(DiffAnswer),
+    Commands(CommandsAnswer),
+    Run(RunAnswer),
 }
 #[derive(Debug, Serialize)]
 pub(super) struct ChangedFile {
@@ -337,6 +399,49 @@ pub(super) struct DiffAnswer {
     pub page: Page,
 }
 
+#[derive(Debug, Serialize)]
+pub(super) struct OfferedCommand {
+    pub id: String,
+    pub line: String,
+    pub folder: String,
+}
+#[derive(Debug, Serialize)]
+pub(super) struct CommandsAnswer {
+    pub commands: Vec<OfferedCommand>,
+    pub runs: Vec<RunInfo>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RunState {
+    Running,
+    Finished,
+    Stopped,
+    TimeLimit,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RunInfo {
+    pub run_id: Uuid,
+    pub command_id: String,
+    pub state: RunState,
+    /// Only a command that ended on its own has one.
+    pub exit_code: Option<i64>,
+    /// Seconds since its start, and how long it took or has been running.
+    pub ago: u64,
+    pub seconds: u64,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RunAnswer {
+    #[serde(flatten)]
+    pub run: RunInfo,
+    /// Only the end of a long output is kept.
+    pub first_line: usize,
+    #[serde(flatten)]
+    pub page: Page,
+    pub protected: usize,
+}
+
 // ---- Text --------------------------------------------------------------------
 /// Bytes this text takes inside a JSON string.
 pub(super) fn json_bytes(text: &str) -> usize {
@@ -376,6 +481,26 @@ pub(super) fn clip(text: &str, max: usize) -> String {
     line
 }
 
+/// What a page shows of a line, and whether that is all of it.
+fn shown(line: &str) -> (&str, bool) {
+    let end = line.char_indices().nth(LINE_CHARS).map(|(at, _)| at);
+    (&line[..end.unwrap_or(line.len())], end.is_none())
+}
+fn shown_bytes(line: &str) -> usize {
+    json_bytes(shown(line).0) + 5
+}
+
+/// The line on which the last page starts, for `page` with the same limits.
+pub(super) fn last_page(text: &str, max_lines: usize, max_bytes: usize) -> usize {
+    let mut bytes = 0;
+    let fits = |line: &&str| {
+        bytes += shown_bytes(line);
+        bytes <= max_bytes
+    };
+    let lines = text.lines().rev().take(max_lines).take_while(fits).count();
+    text.lines().count().saturating_sub(lines.max(1)) + 1
+}
+
 /// Whole lines only, so the next page starts exactly where this one ends.
 pub(super) fn page(text: &str, start_line: usize, max_lines: usize, max_bytes: usize) -> Page {
     let mut page = Page {
@@ -385,9 +510,8 @@ pub(super) fn page(text: &str, start_line: usize, max_lines: usize, max_bytes: u
     };
     let mut bytes = 0;
     for line in text.lines().skip(start_line - 1).take(max_lines) {
-        let end = line.char_indices().nth(LINE_CHARS).map(|(at, _)| at);
-        let shown = &line[..end.unwrap_or(line.len())];
-        bytes += json_bytes(shown) + 5;
+        let (shown, whole) = shown(line);
+        bytes += shown_bytes(line);
         if page.lines > 0 {
             if bytes > max_bytes {
                 break;
@@ -395,7 +519,7 @@ pub(super) fn page(text: &str, start_line: usize, max_lines: usize, max_bytes: u
             page.text.push('\n');
         }
         page.text.push_str(shown);
-        if end.is_some() {
+        if !whole {
             page.text.push('…');
             page.shortened = true;
         }

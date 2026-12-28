@@ -1,6 +1,7 @@
 // Created by NMKato Solutions
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { RemoteMcpCommands, RemoteMcpRunningCommands } from "./RemoteMcpCommands";
 import { RemoteMcpTerminalPanel } from "./RemoteMcpTerminalPanel";
 import type { RemoteMcpOwnerSnapshot } from "../lib/remoteMcpOwnerReview";
 import { useT, type TKey } from "../i18n";
@@ -30,10 +31,10 @@ function RemoteMcpReadings({ readings }: { readings: RemoteMcpReading[] }) {
   </section>;
 }
 
-export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, refreshEpoch, allowGitStatus, allowProjectRead, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
+export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, refreshEpoch, allowGitStatus, allowProjectRead, allowProjectRun, allowTerminalProfiles, factors, onTerminalBusy, canReviewTerminal }: {
   /** Without a client the panel shows whether any connection is running and can end all of them. */
   clientId: string | null; clientName: string; approved: boolean; canStart: boolean; refreshEpoch: number;
-  allowGitStatus: boolean; allowProjectRead: boolean; allowTerminalProfiles: boolean;
+  allowGitStatus: boolean; allowProjectRead: boolean; allowProjectRun: boolean; allowTerminalProfiles: boolean;
   factors: RemoteMcpOwnerSnapshot["factors"]; onTerminalBusy: (busy: boolean) => void; canReviewTerminal: boolean;
 }) {
   const { t } = useT();
@@ -156,6 +157,9 @@ export function RemoteMcpRelayPanel({ clientId, clientName, approved, canStart, 
     {allowTerminalProfiles ? <RemoteMcpTerminalPanel clientId={clientId} clientName={clientName} active={live && !!snapshot?.terminalProfilesEnabled} connectionActive={active}
       projects={projects.filter(project => snapshot?.approvedProjectIds.includes(project.id))}
       factors={factors} canInteract={!busy && canReviewTerminal} onBusy={onTerminalBusy} /> : null}
+    {snapshot?.runningCommands.length ? <RemoteMcpRunningCommands running={snapshot.runningCommands} now={now} /> : null}
+    {clientId && allowProjectRun && selectedProjects.length ? <RemoteMcpCommands clientId={clientId} clientName={clientName} refreshEpoch={refreshEpoch}
+      projects={projects.filter(project => selectedProjects.includes(project.id))} disabled={busy || !canStart} /> : null}
     {snapshot?.readings.length ? <RemoteMcpReadings readings={snapshot.readings} /> : null}
     {!approved && !active ? <small>{t("remoteMcp.relay.needsClient")}</small> : null}
     {unavailable || snapshot?.state === "blocked" || (snapshot?.state === "reconnecting" && snapshot.errorCode)

@@ -1,6 +1,6 @@
 // Created by Nikolas Kato on 27.12.2026
 //! Both ends of a connection with real signatures, in virtual time.
-use super::super::project_contract::{FileAnswer, Page};
+use super::super::project_contract::{FileAnswer, Page, RunAnswer, RunInfo, RunState};
 use super::*;
 use crate::mesh_rc67_presence_qa::READ_ONLY_NAMES;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -61,7 +61,8 @@ impl Host for &App {
     }
     /// The path says how long the work takes: "7000" are seven seconds.
     fn work(
-        _: PathBuf,
+        &self,
+        _: &ApprovedProject,
         call: Call,
         budget: Budget,
     ) -> impl Future<Output = Result<Answer, Failure>> + Send + 'static {
@@ -72,6 +73,7 @@ impl Host for &App {
                 "large" => "x".repeat(70_000),
                 "panic" => panic!("on purpose"),
                 "missing" => return Err(Failure::PathNotFound),
+                "run" => "fertig".into(),
                 time => {
                     sleep(Duration::from_millis(time.parse().unwrap())).await;
                     "Grüße 🦊\u{2028}\t\"\\\u{1}".into()
@@ -79,17 +81,34 @@ impl Host for &App {
             };
             assert!(!budget.stop.load(Ordering::Relaxed));
             unfinished.0 = false;
+            let page = Page {
+                text,
+                start_line: 1,
+                lines: 1,
+                total_lines: 1,
+                shortened: false,
+            };
+            if path == "run" {
+                let run = RunInfo {
+                    run_id: Uuid::nil(),
+                    command_id: "npm-test".into(),
+                    state: RunState::Finished,
+                    exit_code: Some(0),
+                    ago: 2,
+                    seconds: 1,
+                };
+                return Ok(Answer::Run(RunAnswer {
+                    run,
+                    first_line: 1,
+                    page,
+                    protected: 0,
+                }));
+            }
             Ok(Answer::ReadFile(FileAnswer {
                 path,
                 bytes: 3,
                 sha256: None,
-                page: Page {
-                    text,
-                    start_line: 1,
-                    lines: 1,
-                    total_lines: 1,
-                    shortened: false,
-                },
+                page,
                 protected: 1,
             }))
         }
@@ -332,6 +351,7 @@ async fn answers_a_long_question_without_missing_a_heartbeat() {
         assert_eq!(answer, "Grüße 🦊\u{2028}\t\"\\\u{1}");
         assert_eq!(app.time(), START + 12_000);
         assert_eq!(connector.outcome("missing").await, "PATH_NOT_FOUND");
+        assert_eq!(connector.outcome("run").await, "fertig");
         assert_eq!(connector.heartbeats.len(), 3);
     };
     let (end, _, app) = connect(ticket(14 * MINUTE, 15 * MINUTE), script).await;
@@ -347,7 +367,9 @@ async fn answers_a_long_question_without_missing_a_heartbeat() {
         *app.readings.borrow(),
         [
             reading("9000", None),
-            reading("missing", Some("PATH_NOT_FOUND"))
+            reading("missing", Some("PATH_NOT_FOUND")),
+            // The owner knows the command, not the number of its run.
+            reading("npm-test", None)
         ]
     );
     assert_eq!(DROPPED.get(), 1);
@@ -649,6 +671,11 @@ fn reads_the_ticket_and_the_question_shared_with_the_connector() {
         Failure::InvalidPattern,
         Failure::UnknownRevision,
         Failure::TimeLimit,
+        Failure::CommandUnknown,
+        Failure::CommandRunning,
+        Failure::TooManyRuns,
+        Failure::RunUnknown,
+        Failure::ProgramMissing,
         Failure::ProjectUnavailable,
         Failure::LocalError,
     ];

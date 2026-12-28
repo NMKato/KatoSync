@@ -231,6 +231,22 @@
 .remote-mcp-readings code { margin-left: 8px; color: var(--text); font-size: 12px; }
 .remote-mcp-owner-card .remote-mcp-readings small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .remote-mcp-owner-card .remote-mcp-readings small[data-refused="true"] { color: var(--experience-warning); }
+.remote-mcp-commands { display: grid; gap: 12px; min-width: 0; }
+.remote-mcp-relay :is(.remote-mcp-commands, .remote-mcp-readings) { margin-top: 12px; }
+.remote-mcp-commands > strong { color: var(--text-label); font-size: 14px; line-height: 1.5; }
+.remote-mcp-commands ul { max-height: 320px; margin: 0; padding: 0; overflow-y: auto; border: 1px solid var(--experience-line); border-radius: 12px; background: var(--experience-muted); list-style: none; }
+.remote-mcp-commands li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 8px 16px; padding: 8px 8px 8px 16px; }
+.remote-mcp-commands li + li { border-top: 1px solid var(--experience-line); }
+.remote-mcp-commands li > span { display: grid; gap: 4px; min-width: 0; }
+.remote-mcp-commands code { color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.remote-mcp-owner-card .remote-mcp-commands small { color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.remote-mcp-commands small[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-mcp-owner-card .remote-mcp-commands [role="alert"] { color: var(--experience-danger); }
+.remote-mcp-commands label { display: grid; gap: 8px; min-width: 0; color: var(--text-label); font-size: 13px; line-height: 1.5; }
+.remote-mcp-commands input { width: 100%; font-weight: 400; }
+.remote-mcp-commands select { width: min(360px, 100%); }
+.remote-mcp-commands form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) max-content; align-items: end; gap: 12px; }
+.remote-mcp-commands summary { min-height: 44px; padding: 12px 0; box-sizing: border-box; color: var(--text-label); font-size: 13px; line-height: 1.5; cursor: pointer; }
 
 .mode-gateway :is(button, a):focus-visible,
 .provider-manager :is(button, input, select, summary, a):focus-visible,
@@ -275,6 +291,9 @@
   .remote-mcp-readings li { grid-template-columns: max-content minmax(0, 1fr); }
   .remote-mcp-readings li > span { grid-row: 2; grid-column: 1 / -1; }
   .remote-mcp-readings li > small { text-align: right; overflow-wrap: anywhere; }
+  .remote-mcp-commands :is(form, li) { grid-template-columns: minmax(0, 1fr); }
+  .remote-mcp-commands li { padding: 12px 16px; }
+  .remote-mcp-commands li > button { justify-self: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mode-gateway, .mode-gateway *,

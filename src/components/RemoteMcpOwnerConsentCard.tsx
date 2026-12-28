@@ -302,6 +302,7 @@ function RemoteMcpClientPanel({ clientId, names, refreshEpoch, onLocked, onChang
     <RemoteMcpRelayPanel clientId={target?.id ?? clientId} clientName={target?.name ?? ""} approved={clientReady && deviceReady}
       canStart={clientReady && deviceReady && !busy && !review && !childBusy} refreshEpoch={refreshEpoch} allowGitStatus={clientReady && !!snapshot?.allowedTools.includes("git.status")}
       allowProjectRead={clientReady && !!snapshot?.allowedTools.includes("project.read")}
+      allowProjectRun={clientReady && !!snapshot?.allowedTools.includes("project.run")}
       allowTerminalProfiles={clientReady && !!snapshot?.allowedTools.includes("terminal.run_profile")}
       factors={snapshot?.factors ?? []} onTerminalBusy={setTerminalReviewBusy}
       canReviewTerminal={!busy && !review && !deviceReviewBusy && !enrollmentBusy} />

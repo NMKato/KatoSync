@@ -26,7 +26,7 @@ const EXECUTION_BUDGET_MS: u64 = 8_000;
 const MAX_GIT_BYTES: usize = 65_536;
 const DENIED: &str = "REMOTE_MCP_GIT_REQUEST_REJECTED";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) struct ApprovedProject {
     pub id: String,
     pub(super) root: PathBuf,
@@ -337,7 +337,7 @@ pub(super) struct Captured {
 }
 
 /// Windows programs do not accept the long path form as their working directory.
-fn working_directory(root: &Path) -> PathBuf {
+pub(super) fn working_directory(root: &Path) -> PathBuf {
     if cfg!(windows) {
         if let Some(short) = root.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
             if short.as_bytes().get(1) == Some(&b':') {

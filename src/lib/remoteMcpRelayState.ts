@@ -1,8 +1,10 @@
 // Created by NMKato Solutions
 // Presence observations never grant device access or remote job permission.
+import { parseRemoteMcpRunningCommands, type RemoteMcpRunningCommand } from "./remoteMcpCommands.ts";
 export const REMOTE_MCP_MAX_PROJECTS = 20;
 export const REMOTE_MCP_READING_TOOLS = ["katosync_git_status", "katosync_list_directory", "katosync_read_file",
-  "katosync_search", "katosync_git_log", "katosync_git_diff"] as const;
+  "katosync_search", "katosync_git_log", "katosync_git_diff",
+  "katosync_list_commands", "katosync_run_command", "katosync_read_output", "katosync_stop_command"] as const;
 /** One answered question of a chat. The answer itself is never kept. */
 export interface RemoteMcpReading {
   at: number; tool: typeof REMOTE_MCP_READING_TOOLS[number]; projectId: string; subject: string; errorCode: string | null;
@@ -23,6 +25,8 @@ export interface RemoteMcpRelaySnapshot {
   /** Whether KatoSync connects again on its own. */
   remembered: boolean;
   readings: RemoteMcpReading[];
+  /** Commands a chat has started, also while there is no connection. */
+  runningCommands: RemoteMcpRunningCommand[];
 }
 const ERROR_CODE = /^[A-Z0-9_]{1,120}$/;
 function parseReading(value: unknown): RemoteMcpReading | null {
@@ -51,13 +55,14 @@ export function parseRemoteMcpRelaySnapshot(value: unknown): RemoteMcpRelaySnaps
   const terminalEnabled = data.terminalProfilesEnabled ?? false, toolsEnabled = data.projectToolsEnabled ?? false;
   if ([terminalEnabled, toolsEnabled].some(flag => typeof flag !== "boolean" || (flag && !gitEnabled))) return null;
   const readings = Array.isArray(data.readings ?? []) ? ((data.readings ?? []) as unknown[]).map(parseReading) : [null];
-  if (readings.length > 30 || readings.includes(null)) return null;
+  const runningCommands = parseRemoteMcpRunningCommands(data.runningCommands ?? []);
+  if (readings.length > 30 || readings.includes(null) || !runningCommands) return null;
   return { state: data.state as RemoteMcpRelaySnapshot["state"],
     lastHeartbeatAt: data.lastHeartbeatAt as number | null, expiresAt: data.expiresAt as number | null,
     errorCode: data.errorCode as string | null, deviceAccessEnabled: false, remoteJobsEnabled: false,
     readOnlyGitStatusEnabled: gitEnabled, projectToolsEnabled: toolsEnabled as boolean,
     terminalProfilesEnabled: terminalEnabled as boolean, approvedProjectIds: projectIds, selectedProjectIds: selectedIds,
-    remembered, readings: readings as RemoteMcpReading[] };
+    remembered, readings: readings as RemoteMcpReading[], runningCommands };
 }
 function parseProjectIds(value: unknown = []): string[] | null {
   return Array.isArray(value) && value.length <= REMOTE_MCP_MAX_PROJECTS && new Set(value).size === value.length &&

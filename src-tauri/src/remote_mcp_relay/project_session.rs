@@ -15,7 +15,6 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     future::Future,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -61,7 +60,8 @@ pub(super) trait Host {
     fn available(&self, project: &ApprovedProject) -> bool;
     fn answered(&self, reading: Reading);
     fn work(
-        root: PathBuf,
+        &self,
+        project: &ApprovedProject,
         call: Call,
         budget: Budget,
     ) -> impl Future<Output = Result<Answer, Failure>> + Send + 'static;
@@ -378,7 +378,7 @@ impl<'a, H: Host, S: AsyncRead + AsyncWrite + Unpin> Line<'a, H, S> {
             until: std::time::Instant::now() + Duration::from_millis(left),
             stop: Arc::clone(&stop),
         };
-        let work = H::work(project.root.clone(), call, budget);
+        let work = session.host.work(project, call, budget);
         // A dead network drive cannot be interrupted, but the answer still goes out in time.
         let limit = Duration::from_millis(left + 500);
         let handle = tokio::spawn(async move {
@@ -413,7 +413,7 @@ impl<'a, H: Host, S: AsyncRead + AsyncWrite + Unpin> Line<'a, H, S> {
     ) -> Result<(), String> {
         self.sequence += 1;
         let (frame, failure) = match self.sign(question, &result, now) {
-            Ok(frame) => (frame, result.err()),
+            Ok(frame) => (frame, result.as_ref().err().copied()),
             // Too large for the connector, which would end the connection.
             Err(_) => {
                 let failure = Failure::LocalError;
@@ -422,11 +422,15 @@ impl<'a, H: Host, S: AsyncRead + AsyncWrite + Unpin> Line<'a, H, S> {
         };
         self.answers.insert(self.sequence, (question.id, now));
         self.send(frame).await?;
+        let subject = match &result {
+            Ok(Answer::Run(run)) => &run.run.command_id,
+            _ => &question.subject,
+        };
         self.session.host.answered(Reading {
             at: now,
             tool: question.tool,
             project_id: question.project.id.clone(),
-            subject: question.subject.clone(),
+            subject: subject.clone(),
             error_code: failure.map(Failure::code),
         });
         Ok(())

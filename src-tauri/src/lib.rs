@@ -630,6 +630,50 @@ fn remote_mcp_relay_status(client_id: Option<uuid::Uuid>) -> Result<serde_json::
     }
 }
 
+/// Without a line this lists the approved commands and suggests more.
+#[tauri::command]
+async fn remote_mcp_relay_commands(
+    client_id: uuid::Uuid,
+    project_id: String,
+    approve_line: Option<String>,
+    folder: Option<String>,
+    remove_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        use remote_mcp_relay::CommandChange;
+        let change = match (approve_line, remove_id) {
+            (Some(line), None) => CommandChange::Approve {
+                line,
+                folder: folder.unwrap_or_default(),
+            },
+            (None, Some(id)) => CommandChange::Remove { id },
+            (None, None) => CommandChange::None,
+            _ => return Err("REMOTE_MCP_COMMAND_UNAVAILABLE".into()),
+        };
+        let commands = remote_mcp_relay::remote_mcp_relay_commands(client_id, project_id, change);
+        serde_json::to_value(commands.await?).map_err(|_| "REMOTE_MCP_RESPONSE_INVALID".into())
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = (client_id, project_id, approve_line, folder, remove_id);
+        Err("REMOTE_MCP_NOT_CONFIGURED".into())
+    }
+}
+#[tauri::command]
+fn remote_mcp_relay_stop_command(run_id: uuid::Uuid) -> Result<(), String> {
+    #[cfg(feature = "stage4j-qa")]
+    {
+        remote_mcp_relay::remote_mcp_relay_stop_command(run_id);
+        Ok(())
+    }
+    #[cfg(not(feature = "stage4j-qa"))]
+    {
+        let _ = run_id;
+        Err("REMOTE_MCP_NOT_CONFIGURED".into())
+    }
+}
+
 #[cfg(feature = "stage4j-qa")]
 mod remote_mcp_device_review;
 #[tauri::command]
@@ -1366,6 +1410,8 @@ pub fn run() {
             remote_mcp_relay_projects,
             remote_mcp_relay_stop,
             remote_mcp_relay_status,
+            remote_mcp_relay_commands,
+            remote_mcp_relay_stop_command,
 
             mesh_private_lan_qa::mesh_private_lan_listen_once_qa,
             mesh_private_lan_qa::mesh_private_lan_connect_once_qa,
@@ -1434,6 +1480,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Fehler beim Build von KatoSync")
         .run(|app_handle, event| {
+            #[cfg(feature = "stage4j-qa")]
+            if let RunEvent::Exit = event {
+                tauri::async_runtime::block_on(remote_mcp_relay::end_commands());
+            }
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen { .. } = event {
                 reopen_main_window(app_handle);
