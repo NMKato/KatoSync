@@ -6,7 +6,8 @@ import { parseRemoteMcpProjectCommands, parseRemoteMcpRunningCommands, remoteMcp
 import { parseRemoteMcpRelaySnapshot, remoteMcpRelayStale } from "../src/lib/remoteMcpRelayState.ts";
 import de from "../src/i18n/locales/de.ts";
 
-const native = (file: string) => readFileSync(new URL(`../src-tauri/src/${file}`, import.meta.url), "utf8");
+// A checkout on Windows may end its lines with CRLF.
+const native = (file: string) => readFileSync(new URL(`../src-tauri/src/${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const approved = { id: "npm-run-test", line: "npm run test", folder: "" };
 const suggestion = { line: "cargo test", folder: "src-tauri", script: null };
 const running = { runId: "0a1b2c3d-0000-4000-8000-000000000000", projectId: "katosync", line: "npm run test", folder: "apps/website", startedAt: 1_800_000_000_000 };
