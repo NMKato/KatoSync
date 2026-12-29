@@ -103,7 +103,7 @@ const de = {
   "remoteMcp.owner.error.login": "Erneuern Sie Ihre KatoOS-Anmeldung und prüfen Sie den Freigabestatus erneut.",
   "remoteMcp.owner.error.changed": "Anmeldung oder Freigabe hat sich geändert, oder die Prüfung ist abgelaufen. Prüfen Sie den aktuellen Status erneut.",
   "remoteMcp.owner.error.mfa": "Der Code konnte nicht bestätigt werden. Prüfen Sie den Status und beginnen Sie eine neue Freigabeprüfung.",
-  "remoteMcp.owner.error.unavailable": "Die Freigabe konnte nicht bestätigt werden. Prüfen Sie den Status erneut, bevor Sie einen weiteren Versuch starten.",
+  "remoteMcp.owner.error.unavailable": "Der Dienst konnte die Freigabe nicht bestätigen. Wählen Sie „Status prüfen“. Wenn Ihr Authenticator bereits eingerichtet ist, behalten Sie ihn.",
   "remoteMcp.relay.title": "Verbindung dieses Geräts",
   "remoteMcp.relay.state.idle": "Nicht verbunden",
   "remoteMcp.relay.state.connecting": "Wird verbunden",

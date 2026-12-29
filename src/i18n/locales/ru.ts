@@ -103,7 +103,7 @@ const ru: Record<TKey, string> = {
   "remoteMcp.owner.error.login": "Обновите вход в KatoOS и снова проверьте статус разрешения.",
   "remoteMcp.owner.error.changed": "Учётная запись или разрешение изменились либо срок проверки истёк. Проверьте текущий статус.",
   "remoteMcp.owner.error.mfa": "Не удалось подтвердить код. Проверьте статус и начните новую проверку разрешения.",
-  "remoteMcp.owner.error.unavailable": "Не удалось подтвердить разрешение. Проверьте статус, прежде чем повторять попытку.",
+  "remoteMcp.owner.error.unavailable": "Сервис не смог подтвердить разрешение. Проверьте статус ещё раз. Если вы уже настроили аутентификатор, сохраните его.",
   "remoteMcp.relay.title": "Подключение этого устройства",
   "remoteMcp.relay.state.idle": "Не подключено",
   "remoteMcp.relay.state.connecting": "Подключается",

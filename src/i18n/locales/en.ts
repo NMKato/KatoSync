@@ -103,7 +103,7 @@ const en: Record<TKey, string> = {
   "remoteMcp.owner.error.login": "Renew your KatoOS sign-in and check the consent status again.",
   "remoteMcp.owner.error.changed": "The account or consent changed, or this review expired. Check the current status again.",
   "remoteMcp.owner.error.mfa": "The code could not be verified. Check the status and start a new approval review.",
-  "remoteMcp.owner.error.unavailable": "Consent could not be confirmed. Check the status again before starting another attempt.",
+  "remoteMcp.owner.error.unavailable": "The service could not confirm approval. Check the status again. Keep your existing authenticator if you have one.",
   "remoteMcp.relay.title": "Connection of this device",
   "remoteMcp.relay.state.idle": "Not connected",
   "remoteMcp.relay.state.connecting": "Connecting",

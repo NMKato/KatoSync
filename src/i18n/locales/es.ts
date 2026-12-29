@@ -103,7 +103,7 @@ const es: Record<TKey, string> = {
   "remoteMcp.owner.error.login": "Renueve su sesión de KatoOS y consulte de nuevo la autorización.",
   "remoteMcp.owner.error.changed": "La cuenta o la autorización ha cambiado, o la revisión ha caducado. Consulte el estado actual.",
   "remoteMcp.owner.error.mfa": "No se pudo verificar el código. Consulte el estado e inicie una nueva revisión.",
-  "remoteMcp.owner.error.unavailable": "No se pudo confirmar la autorización. Consulte el estado antes de iniciar otro intento.",
+  "remoteMcp.owner.error.unavailable": "El servicio no pudo confirmar la autorización. Vuelva a comprobar el estado. Si ya tiene un autenticador, consérvelo.",
   "remoteMcp.relay.title": "Conexión de este dispositivo",
   "remoteMcp.relay.state.idle": "Sin conexión",
   "remoteMcp.relay.state.connecting": "Conectando",

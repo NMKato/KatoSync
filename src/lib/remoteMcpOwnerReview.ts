@@ -163,6 +163,11 @@ export function parseRemoteMcpPreparedReview(value: unknown, expected: {
     allowedTools: [...value.allowedTools], expiresAt: value.expiresAt as number, grantExpiresAt: value.grantExpiresAt as number | null };
 }
 
+/** Offer setup only after the server confirms the absence of a verified factor. */
+export function needsRemoteMcpEnrollment(snapshot: Pick<RemoteMcpOwnerSnapshot, "factors"> | null): boolean {
+  return snapshot?.factors.length === 0;
+}
+
 export function remoteMcpOwnerRecovery(cause: unknown): "login" | "changed" | "mfa" | "unavailable" {
   const code = typeof cause === "string" && /^[A-Z0-9_]{1,120}$/.test(cause) ? cause : "";
   if (/SESSION_CHANGED|OWNER_CHANGED|REVIEW_EXPIRED|REVIEW_CHANGED|CANCELLED/.test(code)) return "changed";

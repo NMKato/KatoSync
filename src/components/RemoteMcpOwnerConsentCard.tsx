@@ -6,7 +6,7 @@ import { useT, type TKey } from "../i18n";
 import { RemoteMcpRelayPanel } from "./RemoteMcpRelayPanel";
 import { RemoteMcpCurrentDevicePanel } from "./RemoteMcpCurrentDevicePanel";
 import { RemoteMcpMfaEnrollmentPanel } from "./RemoteMcpMfaEnrollmentPanel";
-import { parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
+import { needsRemoteMcpEnrollment, parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
   remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpScopes, remoteMcpScopeText, type RemoteMcpDecision, type RemoteMcpLevel,
   type RemoteMcpListedClient, type RemoteMcpOwnerSnapshot, type RemoteMcpPreparedReview, REMOTE_MCP_APPROVAL_CHANGED } from "../lib/remoteMcpOwnerReview";
 
@@ -291,7 +291,7 @@ function RemoteMcpClientPanel({ clientId, names, refreshEpoch, onLocked, onChang
     </> : null}
     {notice ? <p role="status">{t(("remoteMcp.owner.notice." + notice) as TKey, { date: endsAt })}</p> : null}
     {failure ? <p className="remote-mcp-owner-error" role="alert">{t(("remoteMcp.owner.error." + failure) as TKey)}</p> : null}
-    <RemoteMcpMfaEnrollmentPanel needed={!snapshot || snapshot.factors.length === 0}
+    <RemoteMcpMfaEnrollmentPanel needed={needsRemoteMcpEnrollment(snapshot)}
       canInteract={!busy && !review && !deviceReviewBusy} refreshEpoch={refreshEpoch}
       onBusy={setEnrollmentBusy} onComplete={() => void refresh()} />
     <RemoteMcpCurrentDevicePanel clientReady={clientReady} clientGrantId={snapshot?.clientGrant?.id ?? null}

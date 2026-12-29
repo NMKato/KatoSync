@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { isRemoteMcpScope, parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
+import { needsRemoteMcpEnrollment, isRemoteMcpScope, parseRemoteMcpClients, parseRemoteMcpOwnerSnapshot, parseRemoteMcpPreparedReview, remoteMcpClientLabel, remoteMcpEnd,
   remoteMcpEndsSoon, remoteMcpLevel, remoteMcpOwnerRecovery, remoteMcpRenewalsDue, remoteMcpScopes, remoteMcpScopeText, REMOTE_MCP_LEVELS } from "../src/lib/remoteMcpOwnerReview.ts";
 import de from "../src/i18n/locales/de.ts";
 const client = { id: "11111111-1111-4111-8111-111111111111", name: "ChatGPT KatoSync" };
@@ -178,4 +178,10 @@ test("every native call for one client names that client on both sides", () => {
     for (const call of calls) assert.match(call, /^,\s*\{\s*clientId\b/, command);
     assert.match(native, new RegExp(`fn remote_mcp_${command}\\(\\s*client_id: `), command);
   }
+});
+
+test("MFA setup requires a loaded status with no confirmed factors", () => {
+  assert.equal(needsRemoteMcpEnrollment(null), false);
+  assert.equal(needsRemoteMcpEnrollment({ factors: [] }), true);
+  assert.equal(needsRemoteMcpEnrollment({ factors: [{ id: "fixture", friendlyName: "Desktop" }] }), false);
 });
